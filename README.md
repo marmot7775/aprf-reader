@@ -49,6 +49,9 @@ the changes worth a look. Piped, or written to a file with `--md PATH`,
 the output is Markdown with the full daily tables. `--json` prints the summary
 as data; with `--md PATH` as well, the JSON is printed and the Markdown is
 still written to the file. `--json` and `--markdown` both print, so give one.
+Where standard output is not UTF-8, as when output is piped on Windows, a
+character it cannot hold is written as an escape such as `\u30e1`, and the
+terminal overview draws its marks in plain ASCII.
 
 Point it at report files (`.json`, `.json.gz`), saved report emails (`.eml`),
 mailbox exports (`.mbox`), `.zip` files of any of those, or folders of them. `-` reads one pasted report or report email from stdin. The easiest way to collect reports

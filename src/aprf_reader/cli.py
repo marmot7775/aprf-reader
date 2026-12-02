@@ -15,7 +15,7 @@ from pathlib import Path
 from . import __version__
 from .imap import ImapError, fetch
 from .load import load
-from .render import clean, to_html, to_markdown, to_terminal
+from .render import MARKS, clean, to_html, to_markdown, to_terminal
 from .summary import to_dict
 
 
@@ -30,6 +30,15 @@ def _unwritable(path: Path) -> str | None:
     if not os.access(folder, os.W_OK):
         return f"no permission to write in {folder}"
     return None
+
+
+def _holds(encoding: str, text: str) -> bool:
+    """Whether a stream with this encoding can write text."""
+    try:
+        text.encode(encoding)
+    except (UnicodeError, LookupError):
+        return False
+    return True
 
 
 def _write(path: Path, text: str) -> str | None:
@@ -103,6 +112,10 @@ def main(argv: list[str] | None = None) -> int:
         print("no APRF reports found", file=sys.stderr)
         return 1
 
+    # What the output stream can hold: UTF-8 in most terminals, a code page when piped on Windows
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    if not _holds(encoding, ""):
+        encoding = "utf-8"
     # Two outputs: --md PATH always gets Markdown, and --json always prints JSON, also beside
     # --md. With --md alone nothing is printed.
     text = None
@@ -114,14 +127,16 @@ def main(argv: list[str] | None = None) -> int:
         text = to_markdown(loaded)  # pipes get Markdown, which other tools read
     else:
         color = "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"
-        text = to_terminal(loaded, color=color, width=shutil.get_terminal_size().columns)
+        text = to_terminal(loaded, color=color, width=shutil.get_terminal_size().columns,
+                           plain=not _holds(encoding, MARKS))
     failed = 0
     if args.md and (why := _write(args.md, to_markdown(loaded))):
         print(f"aprf-reader: cannot write {clean(str(args.md))}: {clean(why)}", file=sys.stderr)
         failed = 2
     if text is not None:
-        # A lone surrogate from a file name or mail header cannot be UTF-8; write it as \udXXX
-        sys.stdout.write(text.encode("utf-8", "backslashreplace").decode("utf-8"))
+        # What the stream cannot hold is written as an escape, not a traceback: a lone surrogate
+        # from a file name or mail header (\udXXX), or provider text outside the code page
+        sys.stdout.write(text.encode(encoding, "backslashreplace").decode(encoding))
     if args.html and (why := _write(args.html, to_html(loaded))):
         print(f"aprf-reader: cannot write {clean(str(args.html))}: {clean(why)}", file=sys.stderr)
         failed = 2

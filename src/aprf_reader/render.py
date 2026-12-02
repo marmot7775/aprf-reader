@@ -175,6 +175,11 @@ def to_html(loaded: Loaded) -> str:
 # ---- terminal view ----
 
 BARS = "▁▂▃▄▅▆▇█"
+# The same eight heights for a stream that cannot hold the bar characters, such as an ASCII
+# or Latin-1 terminal
+PLAIN_BARS = "_.:-=+*#"
+# Every character the view itself prints outside ASCII
+MARKS = BARS + "·✓"
 
 
 class _Style:
@@ -191,7 +196,7 @@ class _Style:
     def good(self, t: str) -> str: return self("32", t)
 
 
-def _bars(points: list[tuple[int, int]], width: int) -> str:
+def _bars(points: list[tuple[int, int]], width: int, bars: str = BARS) -> str:
     """One character per day, a space for a day with no report; days share a cell when they do not fit."""
     span = points[-1][0] + 1
     cells: list[int | None] = [None] * min(span, width)
@@ -201,8 +206,8 @@ def _bars(points: list[tuple[int, int]], width: int) -> str:
     top = max(v for _, v in points) or 1
     if min(v for _, v in points) == top:
         # A flat line is the same every day; a full bar would read as a peak
-        return "".join(" " if v is None else BARS[3] for v in cells)
-    return "".join(" " if v is None else BARS[min(7, v * 7 // top)] if v else BARS[0] for v in cells)
+        return "".join(" " if v is None else bars[3] for v in cells)
+    return "".join(" " if v is None else bars[min(7, v * 7 // top)] if v else bars[0] for v in cells)
 
 
 def _spread(points: list[tuple[int, int]]) -> str:
@@ -227,18 +232,20 @@ def _wrap(text: str, width: int, indent: str = "") -> list[str]:
     return textwrap.wrap(text, width=max(40, width), initial_indent=indent, subsequent_indent=indent) or [indent]
 
 
-def to_terminal(loaded: Loaded, color: bool = True, width: int = 100) -> str:
-    """A readable overview for a terminal: per stream, each count's latest value, range and trend."""
+def to_terminal(loaded: Loaded, color: bool = True, width: int = 100, plain: bool = False) -> str:
+    """A readable overview for a terminal: per stream, each count's latest value, range and trend.
+    plain draws the view's own marks in ASCII, for a terminal that cannot show the others."""
     st = _Style(color)
+    dot, tick, bars = ("-", "ok", PLAIN_BARS) if plain else ("·", "✓", BARS)
     ss = streams(loaded.reports)
     out = [st.bold("APRF placement summary") + st.dim(f"  {_counts(loaded, ss)}"), ""]
     out += [st.dim(line) for line in _wrap(CAVEAT, min(width, 100))] + [""]
     for s in ss:
         out.append(st.accent(clean(s.heading)) + "  " + st.bold(f"selector {clean(s.selector)}"))
         meta = [clean(s.source), _range(s.first, s.last), _plural(len(s.by_day), "report")]
-        line = st.dim(" · ".join(meta))
+        line = st.dim(f" {dot} ".join(meta))
         if s.missing:
-            line += st.dim(" · ") + st.warn(f"{_plural(s.missing, 'day')} with no report")
+            line += st.dim(f" {dot} ") + st.warn(f"{_plural(s.missing, 'day')} with no report")
         out += [line, ""]
         names = [clean(k) for _, k in s.columns]
         if not names:
@@ -252,7 +259,7 @@ def to_terminal(loaded: Loaded, color: bool = True, width: int = 100) -> str:
         bw = max(10, min(60, width - (2 + nw + 2 + lw + 2 + rw + 2)))
         out.append(st.dim(f"  {'':<{nw}}  {'latest':>{lw}}  {'range':<{rw}}  trend"))
         for name, t, l, r in zip(names, trends, latest, ranges):
-            out.append(f"  {name:<{nw}}  {st.bold(f'{l:>{lw}}')}  {r:<{rw}}  {st.accent(_bars(t, bw)) if len(t) > 1 else st.dim('one day')}")
+            out.append(f"  {name:<{nw}}  {st.bold(f'{l:>{lw}}')}  {r:<{rw}}  {st.accent(_bars(t, bw, bars)) if len(t) > 1 else st.dim('one day')}")
         out.append("")
         if s.changes:
             out.append(st.bold("  Changes worth a look"))
@@ -260,11 +267,11 @@ def to_terminal(loaded: Loaded, color: bool = True, width: int = 100) -> str:
                     for c in s.changes]
         elif s.not_compared:
             # No changes because nothing could be compared is not an all-clear
-            out += [st.dim(line) for line in _wrap(s.not_compared, width - 4, "  · ")]
+            out += [st.dim(line) for line in _wrap(s.not_compared, width - 4, f"  {dot} ")]
         else:
-            out.append(f"  {st.good('✓')} " + st.dim("No big day-to-day moves in inbox, unwanted, or negative counts."))
+            out.append(f"  {st.good(tick)} " + st.dim("No big day-to-day moves in inbox, unwanted, or negative counts."))
         for n in s.notes:
-            out += _wrap(clean(n), width - 4, "  · ")
+            out += _wrap(clean(n), width - 4, f"  {dot} ")
         out.append("")
     if loaded.warnings:
         out.append(st.warn(f"Warnings {len(grouped(loaded.warnings))}"))
