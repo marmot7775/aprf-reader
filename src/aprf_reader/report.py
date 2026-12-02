@@ -11,6 +11,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from decimal import Decimal
 
 DRAFT = "draft-ietf-mailmaint-aprf-01"
 
@@ -111,12 +112,55 @@ def _int(v: object) -> int | None:
     return v if isinstance(v, int) else None
 
 
-def _shown(v: object) -> str:
-    """A value as it appears in a message, as JavaScript's JSON.stringify writes it: a number
-    too large to hold (Infinity once read) is null there, so it is null here too."""
-    if isinstance(v, float) and not math.isfinite(v):
+_INDEX = re.compile(r"0|[1-9][0-9]{0,9}")
+
+
+def _js_keys(d: dict) -> list:
+    """An object's keys in the order JavaScript lists them: whole numbers up to 2**32 - 2
+    first, lowest first, then the rest as written. The page checks counts in this order."""
+    index = lambda k: isinstance(k, str) and _INDEX.fullmatch(k) is not None and int(k) <= 2**32 - 2
+    return sorted((k for k in d if index(k)), key=int) + [k for k in d if not index(k)]
+
+
+def _js_number(v: int | float) -> str:
+    """A number as JavaScript prints it: every number is a double there, a whole one has no
+    point, and the exponent form starts at 1e21 and below 1e-6."""
+    try:
+        f = float(v)
+    except OverflowError:
         return "null"
-    return json.dumps(v, ensure_ascii=False, separators=(',', ':'))
+    if not math.isfinite(f):
+        return "null"
+    if f == 0:
+        return "0"
+    # repr gives the shortest digits that read back as the same double, as JavaScript does
+    sign, digits, exp = Decimal(repr(f)).as_tuple()
+    d = "".join(map(str, digits)).rstrip("0")
+    n = len(digits) + exp  # where the point goes, counted from the first digit
+    if len(d) <= n <= 21:
+        text = d + "0" * (n - len(d))
+    elif 0 < n <= 21:
+        text = d[:n] + "." + d[n:]
+    elif -6 < n <= 0:
+        text = "0." + "0" * -n + d
+    else:
+        text = d[0] + ("." + d[1:] if len(d) > 1 else "") + f"e{'+' if n > 0 else '-'}{abs(n - 1)}"
+    return "-" + text if sign else text
+
+
+def _shown(v: object) -> str:
+    """A value as it appears in a message, as JavaScript's JSON.stringify writes it, so both
+    readers print the same text: a number too large to hold is null, 100.0 is 100, an integer
+    past 2**53 is the nearest double, and an object lists its keys in JavaScript's order."""
+    if isinstance(v, bool) or v is None or isinstance(v, str):
+        return json.dumps(v, ensure_ascii=False)
+    if isinstance(v, int | float):
+        return _js_number(v)
+    if isinstance(v, list):
+        return "[" + ",".join(_shown(x) for x in v) + "]"
+    if isinstance(v, dict):
+        return "{" + ",".join(f"{json.dumps(k, ensure_ascii=False)}:{_shown(v[k])}" for k in _js_keys(v)) + "}"
+    return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
 
 
 def _counts(value: object, where: str, section: str) -> dict[str, int]:
@@ -125,7 +169,9 @@ def _counts(value: object, where: str, section: str) -> dict[str, int]:
     if not isinstance(value, dict):
         raise ReportError(f"{where} is not an object ({section})")
     out = {}
-    for name, n in value.items():
+    # In the page's order, so when two counts are bad both readers name the same one
+    for name in _js_keys(value):
+        n = value[name]
         k = _int(n)
         if k is None or k < 0 or k > MAX_COUNT:
             raise ReportError(f"{where}.{name} is not a count ({section}): {_shown(n)}")
@@ -208,7 +254,7 @@ def _report(obj: object) -> Report:
     try:
         _day(end)
     except (OverflowError, OSError, ValueError):
-        raise ReportError(f"header.report_end is out of range (section 5.2.1): {end}") from None
+        raise ReportError(f"header.report_end is out of range (section 5.2.1): {_shown(end)}") from None
     if start % DAY or end != start + DAY - 1:
         raise ReportError(ONE_DAY)
     body = obj.get("body", [])

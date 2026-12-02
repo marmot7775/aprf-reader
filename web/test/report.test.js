@@ -38,3 +38,13 @@ test('a segment with more than four parts is read, with a warning that names sec
   ]);
   assert.deepEqual(doc.streams[0].days[0].segments[1].segment, ['a', 'b', 'c', 'd', 'e', 'f']);
 });
+
+// The page's wording for a refused value is the reference; report.py _shown prints the same.
+test('a refused value is printed as JSON.stringify writes it', async () => {
+  const skip = async (header, counts) => (await read(file('r.json', rep(0, counts ? [{ classification: counts }] : undefined, header)))).skipped[0].reason;
+  assert.equal(await skip({ report_start: 1e21, report_end: 1e21 }), 'header.report_end is out of range (section 5.2.1): 1e+21');
+  assert.equal(await skip({}, { x: 1e-7 }), 'body[0].classification.x is not a count (section 6): 1e-7');
+  assert.equal(await skip({}, { x: [['x', 100000000000000.0]] }), 'body[0].classification.x is not a count (section 6): [["x",100000000000000]]');
+  // Keys that are whole numbers are met first, so 5 is named before x
+  assert.equal(await skip({}, { x: -1, 5: 'bad' }), 'body[0].classification.5 is not a count (section 6): "bad"');
+});

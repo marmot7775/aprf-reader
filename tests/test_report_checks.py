@@ -3,6 +3,7 @@ nesting. Where the web page reads the same input, the test also runs the page's 
 requires the same output, as test_web_parity.py does."""
 
 import json
+import random
 import shutil
 from pathlib import Path
 
@@ -10,8 +11,8 @@ import pytest
 
 from aprf_reader.load import load
 from aprf_reader.render import to_markdown
-from aprf_reader.summary import streams
-from test_web_parity import same
+from aprf_reader.summary import streams, to_dict
+from test_web_parity import _engine, same, web
 
 DAY = 86400
 NODE = shutil.which("node")
@@ -76,3 +77,79 @@ def test_segment_with_more_than_four_parts_is_read_with_a_warning(tmp_path):
         ("segment has 6 parts; section 4.3 allows four. Read as given", "body[3]", str(p))]
     assert "| 2026-10-01 | a / b / c / d / e / f | 1 |" in to_markdown(loaded)
     check([p])
+
+
+# ---- a refused value is printed as the page prints it ----
+
+REFUSED = [
+    ({"report_start": 1e21, "report_end": 1e21}, None, "header.report_end is out of range (section 5.2.1): 1e+21"),
+    ({"report_start": 1e300, "report_end": 1e300}, None, "header.report_end is out of range (section 5.2.1): 1e+300"),
+    ({"report_start": 10**21, "report_end": 10**21}, None, "header.report_end is out of range (section 5.2.1): 1e+21"),
+    ({}, {"x": 1e-7}, "body[0].classification.x is not a count (section 6): 1e-7"),
+    ({}, {"x": 1.5e-7}, "body[0].classification.x is not a count (section 6): 1.5e-7"),
+    ({}, {"x": 0.000001}, "body[0].classification.x is not a count (section 6): 0.000001"),
+    ({}, {"x": -2.5}, "body[0].classification.x is not a count (section 6): -2.5"),
+    ({}, {"x": [["x", 100000000000000.0]]}, 'body[0].classification.x is not a count (section 6): [["x",100000000000000]]'),
+    ({}, {"x": {"b": -0.0, "10": 2**53 + 1, "2": None, "a": [True, 10**400]}},
+     'body[0].classification.x is not a count (section 6): {"2":null,"10":9007199254740992,"b":0,"a":[true,null]}'),
+    ({}, {"x": 123456789012345678901234567890}, "body[0].classification.x is not a count (section 6): 1.2345678901234568e+29"),
+    ({}, {"x": 2**53}, "body[0].classification.x is not a count (section 6): 9007199254740992"),
+    # The page meets keys that are whole numbers first, so both name the same bad count
+    ({}, {"x": -1, "5": "bad"}, 'body[0].classification.5 is not a count (section 6): "bad"'),
+    ({}, {"x": -1, "05": "bad"}, "body[0].classification.x is not a count (section 6): -1"),
+]
+
+
+@pytest.mark.parametrize("header,counts,reason", REFUSED)
+def test_refused_value_is_printed_as_the_page_prints_it(tmp_path, header, counts, reason):
+    body = None if counts is None else [{"classification": counts}]
+    p = put(tmp_path / "r.json", rep(0, body, **header))
+    assert load([p]).skipped == [(str(p), reason)]
+    check([p])
+
+
+@pytest.mark.parametrize("value,detail", [(-0.0, "0"), (2**53 + 1, "9007199254740992"), (100.0, "100"),
+                                          (1e-7, "1e-7"), ([1.0, {"1": 2.50}], '[1,{"1":2.5}]')])
+def test_sdi_used_detail_is_printed_as_the_page_prints_it(tmp_path, value, detail):
+    p = put(tmp_path / "r.json", rep(0, sdi_used=value))
+    assert (SDI_WARNING, detail, str(p)) in load([p]).warnings
+    check([p])
+
+
+@needs_node
+def test_generated_refused_values_read_the_same(tmp_path):
+    """Numbers, nesting and key orders drawn at random, with a fixed seed, as counts and header
+    values: both readers must skip or warn with the same text."""
+    rnd = random.Random(20261116)
+    numbers = [0, -0.0, 1, -1, 0.5, 1e-7, 1e-6, 123e-9, 1e20, 1e21, 1.5e22, 1e300, 2**53, 2**53 + 1, -(2**53) - 3,
+               10**22, 10**400, 4.35, 0.1 + 0.2, 5e-324, 1.7976931348623157e308, 100.0, 1e15, 123456.789e3]
+
+    def value(depth=0):
+        kind = rnd.randrange(8 if depth < 3 else 5)
+        if kind < 3:
+            n = rnd.choice(numbers)
+            return n * rnd.choice([1, -1, 3, 0.1]) if rnd.random() < 0.5 and abs(n) < 1e300 else n
+        if kind == 3:
+            return rnd.choice([None, True, False, "", "a\"b\\c\né ", "\U0001f600"])
+        if kind == 4:
+            return rnd.uniform(-1e3, 1e3) * 10 ** rnd.randrange(-30, 30)
+        if kind == 5:
+            return [value(depth + 1) for _ in range(rnd.randrange(4))]
+        keys = rnd.sample(["b", "a", "10", "9", "2", "01", "-1", "4294967294", "4294967295", "1.5", ""], rnd.randrange(5))
+        return {k: value(depth + 1) for k in keys}
+
+    reports = []
+    for i in range(400):
+        field = rnd.choice(["count", "count", "sdi_used", "report_end", "engagement"])
+        if field == "count":
+            reports.append(rep(i, [{"classification": {"x": value(), "7": value(), "inbox": 1}}]))
+        elif field == "engagement":
+            reports.append(rep(i, [{"engagement": value(2)}]))
+        elif field == "sdi_used":
+            reports.append(rep(i, sdi_used=value()))
+        else:
+            reports.append(rep(i, report_end=value(3)))
+    p = put(tmp_path / "generated.json", reports)
+    loaded = load([p])
+    assert len(loaded.skipped) > 200 and len(loaded.reports) > 20
+    assert _engine(json.loads(web("--json", [p]))) == _engine(to_dict(loaded))
