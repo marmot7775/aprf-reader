@@ -209,7 +209,10 @@ mailbox of any size one message at a time.
 `tests/test_web_parity.py` runs both on the same files (JSON, gzip, saved
 emails, forwarded emails, mailbox exports, duplicates and hostile text) and
 requires the same JSON, Markdown and HTML output, so the page and the command
-line cannot drift apart. `node web/build.js` inlines everything into one
+line cannot drift apart. The page's own tests are in `web/test/*.test.js`: run
+them with `node --test "web/test/*.test.js"`, or with `pytest`, which runs them
+too. They cover the reader as the page uses it and, through a small stand-in
+for the browser, what the page shows after a read. `node web/build.js` inlines everything into one
 `web/dist/index.html` whose Content Security Policy allows one destination, the
 usage notes to dns-audit.com (one when the page opens, one after each read), and it also works saved to disk. A merge to main that passes the
 tests deploys it to Cloudflare.
