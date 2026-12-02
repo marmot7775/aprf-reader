@@ -1131,12 +1131,13 @@
     return lines.join('\n') + '\n';
   }
 
-  // Line over [day offset, value] points, broken where days are missing
-  function spark(points) {
+  // Line over [day offset, value] points, broken where days are missing. span is the stream's
+  // last day offset, so a count that stops early stops early on the line.
+  function spark(points, span) {
     if (points.length < 2) return '';
     const w = 96; const h = 20;
     const top = Math.max(...points.map((p) => p[1])) || 1;
-    const step = w / points[points.length - 1][0];
+    const step = w / span;
     const path = [];
     let prev = null;
     for (const [x, v] of points) {
@@ -1180,7 +1181,7 @@ tr.gap td{background:var(--gap);color:var(--muted)}tr.trend td{border-bottom:2px
       parts.push('<p class=muted>' + esc(span(s)) + '</p><div class=wrap><table><thead><tr><th>Day<th>Segment');
       parts.push(cols.map((c) => '<th>' + esc(c)).join('') + '</thead><tbody>');
       parts.push('<tr class=trend><td>Trend<td class=muted>sum per day');
-      parts.push(cols.map((_, i) => '<td>' + spark(s.trend(i))).join(''));
+      parts.push(cols.map((_, i) => '<td>' + spark(s.trend(i), between(s.first, s.last))).join(''));
       for (const row of s.rows) {
         if (row.segment === null) parts.push('<tr class=gap><td>' + rowDay(row) + '<td>no report' + '<td>'.repeat(cols.length));
         else parts.push('<tr><td>' + row.day + '<td>' + esc(row.segment) + row.values.map((v) => '<td>' + n(v)).join(''));

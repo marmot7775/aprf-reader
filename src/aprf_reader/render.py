@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import html
 import re
-from datetime import date
+from datetime import date, timedelta
 
 from . import __version__
 from .load import Loaded
@@ -19,6 +19,8 @@ def _warning(w: str, times: int, where: str, detail: str) -> str:
 
 
 NO_COUNTS = "These reports carry no counts."
+# A count with no day to show: see Stream._series
+NO_WHOLE_DAY = "no day has it from every segment"
 
 CAVEAT = (
     "Providers may round counts into buckets of a size they choose (Comcast's are steps of 100). "
@@ -99,13 +101,14 @@ def to_markdown(loaded: Loaded) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _spark(points: list[tuple[int, int]]) -> str:
-    """Line over (day offset, value) points, broken where days are missing."""
+def _spark(points: list[tuple[int, int]], span: int) -> str:
+    """Line over (day offset, value) points, broken where days are missing. span is the
+    stream's last day offset, so a count that stops early stops early on the line."""
     if len(points) < 2:
         return ""
     w, h = 96, 20
     top = max(v for _, v in points) or 1
-    step = w / points[-1][0]
+    step = w / span
     path, prev = [], None
     for x, v in points:
         cmd = "L" if prev is not None and x - prev == 1 else "M"
@@ -149,7 +152,7 @@ def to_html(loaded: Loaded) -> str:
         parts.append(f"<p class=muted>{e(_span(s))}</p><div class=wrap><table><thead><tr><th>Day<th>Segment")
         parts.append("".join(f"<th>{e(c)}" for c in cols) + "</thead><tbody>")
         parts.append("<tr class=trend><td>Trend<td class=muted>sum per day")
-        parts.append("".join(f"<td>{_spark(s.trend(i))}" for i in range(len(cols))))
+        parts.append("".join(f"<td>{_spark(s.trend(i), (s.last - s.first).days)}" for i in range(len(cols))))
         for row in s.rows:
             if row.segment is None:
                 parts.append(f"<tr class=gap><td>{_day(row)}<td>no report" + "<td>" * len(cols))
@@ -196,9 +199,10 @@ class _Style:
     def good(self, t: str) -> str: return self("32", t)
 
 
-def _bars(points: list[tuple[int, int]], width: int, bars: str = BARS) -> str:
-    """One character per day, a space for a day with no report; days share a cell when they do not fit."""
-    span = points[-1][0] + 1
+def _bars(points: list[tuple[int, int]], width: int, days: int, bars: str = BARS) -> str:
+    """One character per day of the stream, a space for a day with no report or without this
+    count; days share a cell when they do not fit."""
+    span = days
     cells: list[int | None] = [None] * min(span, width)
     for x, v in points:
         i = x * len(cells) // span
@@ -210,10 +214,11 @@ def _bars(points: list[tuple[int, int]], width: int, bars: str = BARS) -> str:
     return "".join(" " if v is None else bars[min(7, v * 7 // top)] if v else bars[0] for v in cells)
 
 
-def _spread(points: list[tuple[int, int]]) -> str:
+def _spread(points: list[tuple[int, int]], reports: int) -> str:
     lo, hi = min(v for _, v in points), max(v for _, v in points)
     if lo == hi:
-        return f"{lo:,}" if len(points) == 1 else f"{lo:,} every day"
+        # "every day" only when every report carries the count
+        return f"{lo:,}" if len(points) == 1 else f"{lo:,} every day" if len(points) == reports else f"{lo:,} when reported"
     return f"{lo:,} to {hi:,}"
 
 
@@ -253,13 +258,19 @@ def to_terminal(loaded: Loaded, color: bool = True, width: int = 100, plain: boo
             continue
         nw = max([len(n) for n in names] + [5])
         trends = [s.trend(i) for i in range(len(names))]
-        latest = [f"{t[-1][1]:,}" for t in trends]
-        ranges = [_spread(t) for t in trends]
+        span = (s.last - s.first).days
+        # A count the latest report does not carry is dated with the day it was last reported
+        # A column with no points: on every day some segment left the count out (Stream._series)
+        latest = [f"{t[-1][1]:,}" + ("" if t[-1][0] == span else f" on {_date(s.first + timedelta(t[-1][0]))}") if t else ""
+                  for t in trends]
+        ranges = [_spread(t, len(s.by_day)) if t else "" for t in trends]
         lw, rw = max(len(x) for x in latest + ["latest"]), max(len(x) for x in ranges + ["range"])
         bw = max(10, min(60, width - (2 + nw + 2 + lw + 2 + rw + 2)))
         out.append(st.dim(f"  {'':<{nw}}  {'latest':>{lw}}  {'range':<{rw}}  trend"))
+        _trend = lambda t: (st.accent(_bars(t, bw, span + 1, bars)) if len(t) > 1 else st.dim("one day") if t
+                            else st.dim(NO_WHOLE_DAY))
         for name, t, l, r in zip(names, trends, latest, ranges):
-            out.append(f"  {name:<{nw}}  {st.bold(f'{l:>{lw}}')}  {r:<{rw}}  {st.accent(_bars(t, bw, bars)) if len(t) > 1 else st.dim('one day')}")
+            out.append(f"  {name:<{nw}}  {st.bold(f'{l:>{lw}}')}  {r:<{rw}}  {_trend(t)}")
         out.append("")
         if s.changes:
             out.append(st.bold("  Changes worth a look"))

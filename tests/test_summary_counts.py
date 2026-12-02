@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from aprf_reader.load import load
-from aprf_reader.render import to_markdown, to_terminal
+from aprf_reader.render import to_html, to_markdown, to_terminal
 from aprf_reader.summary import NOTHING_COMPARED, streams
 from test_web_parity import same
 
@@ -107,3 +107,41 @@ def test_a_segment_absent_from_a_day_does_not_hide_the_day(tmp_path):
     loaded = read(tmp_path, [rep(0, [seg("A"), seg("B")]), rep(1, [seg("A")])])
     (s,) = streams(loaded.reports)
     assert s.trend(0) == [(0, 2000), (1, 1000)]
+
+
+# ---- a count that stops being reported is shown against the days that carry it ----
+
+def stopped(days: int = 10, carried: int = 3) -> list:
+    inbox = [5000, 4000, 3000]
+    return [rep(d, [{"classification": {"inbox": inbox[d], "unwanted": 100}, "engagement": {"negative": 100}}
+                    if d < carried else {"engagement": {"negative": 100}}]) for d in range(days)]
+
+
+def test_terminal_dates_a_count_that_stopped_and_scales_it_over_the_stream(tmp_path):
+    loaded = read(tmp_path, stopped())
+    lines = {line.split()[0]: line for line in to_terminal(loaded, color=False).splitlines() if line.startswith("  ")
+             and line.split()}
+    # The latest inbox count is from Oct 3, not the stream's last day
+    assert "3,000 on Oct 3" in lines["inbox"]
+    assert "every day" not in lines["unwanted"] and "100 when reported" in lines["unwanted"]
+    assert "100 every day" in lines["negative"] and " on Oct" not in lines["negative"]
+    # Three bars, then a space for each of the seven days without the count
+    assert lines["inbox"].rstrip("\n").endswith("█▆▅" + " " * 7)
+    assert lines["negative"].endswith("▄" * 10)
+
+
+def test_saved_page_trend_line_stops_where_the_count_stops(tmp_path):
+    loaded = read(tmp_path, stopped())
+    # 96 wide over nine days: day 2 is at 21.3, not stretched to the right edge
+    assert "M0.0,1.0 L10.7,4.6 L21.3,8.2" in to_html(loaded)
+
+
+def test_a_count_no_day_has_from_every_segment_still_gets_a_row(tmp_path):
+    # A carries inbox on day one only and B on day two only, so neither day has a whole sum
+    a = lambda inbox: {"segment": ["A"], **({"classification": {"inbox": inbox}} if inbox else {}), "engagement": {"negative": 1}}
+    b = lambda inbox: {"segment": ["B"], **({"classification": {"inbox": inbox}} if inbox else {}), "engagement": {"negative": 1}}
+    loaded = read(tmp_path, [rep(0, [a(10), b(None)]), rep(1, [a(None), b(20)])])
+    (s,) = streams(loaded.reports)
+    assert s.trend(0) == []
+    assert "no day has it from every segment" in to_terminal(loaded, color=False)
+    assert "| 2026-10-01 | A | 10 | 1 |" in to_markdown(loaded)

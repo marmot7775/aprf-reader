@@ -45,7 +45,8 @@ aprf-reader --imap imap.gmail.com --user you@gmail.com --folder APRF
 
 In a terminal you get an overview: for each stream, each count's latest value,
 its daily range, and a trend line with a gap for each day with no report, then
-the changes worth a look. Piped, or written to a file with `--md PATH`,
+the changes worth a look. A count the latest report does not carry is shown
+with the day it was last reported. Piped, or written to a file with `--md PATH`,
 the output is Markdown with the full daily tables. `--json` prints the summary
 as data; with `--md PATH` as well, the JSON is printed and the Markdown is
 still written to the file. `--json` and `--markdown` both print, so give one.
