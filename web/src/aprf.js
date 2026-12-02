@@ -662,6 +662,8 @@
       if (lower.endsWith('.zip') || lower.endsWith('.mbox')) return { skip: [label, 'a zip or mailbox inside a zip is not read; unzip it first'] };
       if (e.flags & 1) return { skip: [label, 'encrypted in the zip'] };
       if (e.usize > MAX_BYTES) return { skip: [label, 'larger than 10 MB'] };
+      // Stored and deflate only: a browser has no bzip2 or LZMA, and load.py skips them to match
+      if (e.method !== 0 && e.method !== 8) return { skip: [label, 'packed in the zip with a method this reader does not unpack, such as bzip2 or LZMA; zip it again the standard way'] };
       let data;
       try { data = await unzipEntry(bytes, e); } catch (err) {
         if (!(err instanceof ReportError)) throw err;
@@ -1157,6 +1159,7 @@ tr.gap td{background:var(--gap);color:var(--muted)}tr.trend td{border-bottom:2px
     [/^encrypted in the zip$/, 'encrypted'],
     [/^larger than /, 'too_large'],
     [/could not be unpacked/, 'unpack_failed'],
+    [/does not unpack/, 'unpack_failed'],
     [/with no report attached$/, 'no_report_attached'],
     [/report files in one zip$/, 'zip_too_many'],
   ];

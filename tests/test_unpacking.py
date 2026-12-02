@@ -4,6 +4,7 @@ the same ones and give the same reason for the ones they skip."""
 import gzip
 import json
 import shutil
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -101,3 +102,20 @@ def test_generated_gzip_files_read_the_same(tmp_path):
     loaded = read(paths)
     reasons = {r for _, r in loaded.skipped}
     assert len(loaded.reports) > 40 and BAD_GZIP in reasons
+
+
+# ---- zip ----
+
+ZIP_METHOD = "packed in the zip with a method this reader does not unpack, such as bzip2 or LZMA; zip it again the standard way"
+
+
+def test_zip_members_packed_with_bzip2_or_lzma_are_skipped_by_both(tmp_path):
+    z = tmp_path / "packed.zip"
+    with zipfile.ZipFile(z, "w") as f:
+        f.writestr("a.json", RAW, compress_type=zipfile.ZIP_DEFLATED)
+        f.writestr("b.json", json.dumps(report(1)).encode(), compress_type=zipfile.ZIP_BZIP2)
+        f.writestr("c.json", json.dumps(report(2)).encode(), compress_type=zipfile.ZIP_LZMA)
+        f.writestr("d.json", json.dumps(report(3)).encode(), compress_type=zipfile.ZIP_STORED)
+    loaded = read([z])
+    assert len(loaded.reports) == 2
+    assert loaded.skipped == [(f"{z}/b.json", ZIP_METHOD), (f"{z}/c.json", ZIP_METHOD)]

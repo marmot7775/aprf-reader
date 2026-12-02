@@ -123,6 +123,10 @@ def _payloads(label: str, data: bytes) -> Iterator[tuple[str, bytes, Mail | None
         yield label, data, None
 
 
+ZIP_METHOD = ("packed in the zip with a method this reader does not unpack, such as bzip2 or LZMA; "
+              "zip it again the standard way")
+
+
 def _zip(path: Path, out: Loaded) -> Iterator[tuple[str, bytes]]:
     """Yield (label, bytes) for each report file in a zip, in name order; a bad member is skipped, not fatal."""
     try:
@@ -144,6 +148,9 @@ def _zip(path: Path, out: Loaded) -> Iterator[tuple[str, bytes]]:
                 out.skipped.append((label, "encrypted in the zip"))
             elif i.file_size > MAX_BYTES:
                 out.skipped.append((label, "larger than 10 MB"))
+            elif i.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                # zipfile can unpack bzip2 and LZMA too, but a browser cannot, and both read the same
+                out.skipped.append((label, ZIP_METHOD))
             else:
                 try:
                     with z.open(i) as f:

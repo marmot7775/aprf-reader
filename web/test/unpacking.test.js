@@ -49,3 +49,13 @@ test('gzip that unpacks to more than 10 MB is refused, across members too', asyn
   const doc = await read(file('bomb.json.gz', join(six, six)));
   assert.deepEqual(doc.skipped, [{ where: 'bomb.json.gz', reason: 'larger than 10 MB unpacked' }]);
 });
+
+test('a zip member packed with bzip2 or LZMA is skipped with a reason that says what to do', async () => {
+  const { zip, APRF } = require('./helpers.js');
+  const reason = 'packed in the zip with a method this reader does not unpack, such as bzip2 or LZMA; zip it again the standard way';
+  const doc = await read(file('p.zip', zip([['a.json', RAW], ['b.json', RAW, 12], ['c.json', RAW, 14]])));
+  assert.equal(doc.reports, 1);
+  assert.deepEqual(doc.skipped, [{ where: 'p.zip/b.json', reason }, { where: 'p.zip/c.json', reason }]);
+  // The usage note counts it with the other failed unpacks, not as a parse failure
+  assert.equal(APRF.skipCode(reason), 'unpack_failed');
+});

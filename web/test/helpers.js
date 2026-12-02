@@ -23,4 +23,29 @@ const file = (name, value) => ({ name, bytes: value instanceof Uint8Array ? valu
 const load = (...files) => APRF.load(APRF.sortFiles(files));
 const read = async (...files) => APRF.toDict(await load(...files));
 
-module.exports = { APRF, DAY, START, rep, utf8, file, load, read };
+// A zip of stored members: [[name, bytes, method]]. A method other than 0 is only written
+// into the headers, to stand for a member packed some way the reader does not unpack.
+function zip(members) {
+  const zlib = require('node:zlib');
+  const locals = []; const central = [];
+  let at = 0;
+  for (const [name, bytes, method] of members) {
+    const n = Buffer.from(name, 'utf8');
+    const head = Buffer.alloc(30);
+    head.writeUInt32LE(0x04034b50, 0); head.writeUInt16LE(20, 4); head.writeUInt16LE(0x800, 6); head.writeUInt16LE(method || 0, 8);
+    head.writeUInt32LE(zlib.crc32(bytes), 14); head.writeUInt32LE(bytes.length, 18); head.writeUInt32LE(bytes.length, 22); head.writeUInt16LE(n.length, 26);
+    const dir = Buffer.alloc(46);
+    dir.writeUInt32LE(0x02014b50, 0); dir.writeUInt16LE(20, 4); dir.writeUInt16LE(20, 6);
+    head.copy(dir, 8, 6, 30);
+    dir.writeUInt32LE(at, 42);
+    locals.push(head, n, Buffer.from(bytes));
+    central.push(dir, n);
+    at += 30 + n.length + bytes.length;
+  }
+  const size = central.reduce((t, b) => t + b.length, 0);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(members.length, 8); end.writeUInt16LE(members.length, 10); end.writeUInt32LE(size, 12); end.writeUInt32LE(at, 16);
+  return new Uint8Array(Buffer.concat([...locals, ...central, end]));
+}
+
+module.exports = { zip,  APRF, DAY, START, rep, utf8, file, load, read };
