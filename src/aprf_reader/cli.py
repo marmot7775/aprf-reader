@@ -46,10 +46,10 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="aprf-reader", description="Summarise APRF placement reports.")
     p.add_argument("paths", nargs="*", type=Path,
                    help="report files (.json, .json.gz, .eml, .mbox, .zip) or folders; - reads a pasted report or email from stdin")
-    p.add_argument("--md", type=Path, help="write the summary here instead of printing it")
+    p.add_argument("--md", type=Path, help="write the summary as Markdown here instead of printing it")
     p.add_argument("--html", type=Path, help="also write a self-contained HTML page here")
     p.add_argument("--markdown", action="store_true", help="print Markdown with daily tables, even in a terminal")
-    p.add_argument("--json", action="store_true", help="print the summary as JSON")
+    p.add_argument("--json", action="store_true", help="print the summary as JSON (with --md PATH, the Markdown is still written there)")
     imap = p.add_argument_group("reading a mailbox over IMAP (read-only: nothing is marked read, moved or deleted)")
     imap.add_argument("--imap", metavar="HOST[:PORT]", help="IMAP server, such as imap.gmail.com; TLS on port 993 unless given")
     imap.add_argument("--user", help="IMAP login name; the password is read from APRF_IMAP_PASSWORD or asked for")
@@ -62,6 +62,8 @@ def main(argv: list[str] | None = None) -> int:
         p.error("give report files or folders, or --imap")
     if args.imap and not args.user:
         p.error("--imap needs --user")
+    if args.json and args.markdown:
+        p.error("--json and --markdown both print the summary; give one (--md PATH writes Markdown to a file)")
 
     paths = [x for x in args.paths if str(x) != "-"]
     for path in paths:
@@ -101,18 +103,23 @@ def main(argv: list[str] | None = None) -> int:
         print("no APRF reports found", file=sys.stderr)
         return 1
 
+    # Two outputs: --md PATH always gets Markdown, and --json always prints JSON, also beside
+    # --md. With --md alone nothing is printed.
+    text = None
     if args.json:
         text = json.dumps(to_dict(loaded), indent=2) + "\n"
-    elif args.md or args.markdown or not sys.stdout.isatty():
-        text = to_markdown(loaded)  # files and pipes get Markdown, which other tools read
+    elif args.md:
+        pass
+    elif args.markdown or not sys.stdout.isatty():
+        text = to_markdown(loaded)  # pipes get Markdown, which other tools read
     else:
         color = "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"
         text = to_terminal(loaded, color=color, width=shutil.get_terminal_size().columns)
     failed = 0
-    if args.md and (why := _write(args.md, text)):
+    if args.md and (why := _write(args.md, to_markdown(loaded))):
         print(f"aprf-reader: cannot write {clean(str(args.md))}: {clean(why)}", file=sys.stderr)
         failed = 2
-    elif not args.md:
+    if text is not None:
         # A lone surrogate from a file name or mail header cannot be UTF-8; write it as \udXXX
         sys.stdout.write(text.encode("utf-8", "backslashreplace").decode("utf-8"))
     if args.html and (why := _write(args.html, to_html(loaded))):
