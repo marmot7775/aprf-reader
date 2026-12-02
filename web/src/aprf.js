@@ -521,6 +521,24 @@
     return out;
   }
 
+  // Header text as Python's email package gives it, in two steps. First, bytes past ASCII
+  // sent as they are (a header line is one char per byte here) are read as UTF-8.
+  const rawUtf8 = (s) => (/[\x80-\xff]/.test(s) ? new TextDecoder().decode(bytesOf(s)) : s);
+  // Then RFC 2047 encoded words (=?charset?B or Q?text?=) are decoded, with the space between
+  // two words in a row dropped. A provider name or signing domain outside ASCII has to travel
+  // as one, and some mailers encode every attachment name.
+  const ENCODED_WORD = '=\\?[^?\\s]+\\?[bBqQ]\\?[^?\\s]*\\?=';
+  const BETWEEN_WORDS = new RegExp('(' + ENCODED_WORD + ')\\s+(?=' + ENCODED_WORD + ')', 'g');
+  function headerWords(s) {
+    if (!s.includes('=?')) return s;
+    return s.replace(BETWEEN_WORDS, '$1').replace(/=\?([^?\s]+)\?([bBqQ])\?([^?\s]*)\?=/g, (all, charset, how, text) => {
+      try {
+        const raw = how === 'b' || how === 'B' ? atob(text) : decodeQP(text.replace(/_/g, ' '));
+        return new TextDecoder(charset.split('*')[0]).decode(bytesOf(raw));
+      } catch (e) { return all; }
+    });
+  }
+
   function decodeQP(s) {
     return s.replace(/=\r?\n/g, '').replace(/=([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
   }
@@ -541,8 +559,7 @@
     }
     const ctypeField = fields['content-type'] || 'text/plain';
     const ctype = ctypeField.split(';')[0].trim().toLowerCase() || 'text/plain';
-    // shortcut: subjects are not decoded from RFC 2047 encoded words; a report subject is plain ASCII
-    if (!owner) owner = { subject: (fields.subject || '').split(/\s+/).filter(Boolean).join(' '), ctype };
+    if (!owner) owner = { subject: headerWords(rawUtf8(fields.subject || '')).split(/\s+/).filter(Boolean).join(' '), ctype };
     const cp = params(ctypeField);
     if (ctype.startsWith('multipart/') && cp.boundary) {
       const esc = cp.boundary.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -564,14 +581,14 @@
     }
     if (ctype === 'message/rfc822') return mimeParts(body, out, depth + 1, null);
     const disp = fields['content-disposition'] || '';
-    const dp = params(disp);
+    const dp = params(rawUtf8(disp));
     const enc = (fields['content-transfer-encoding'] || '').trim().toLowerCase();
     let data;
     if (enc === 'base64') {
       try { data = bytesOf(atob(body.replace(/[^A-Za-z0-9+/=]/g, '').replace(/=+(?=[^=])/g, ''))); } catch (e) { data = new Uint8Array(0); }
     } else if (enc === 'quoted-printable') data = bytesOf(decodeQP(body));
     else data = bytesOf(body);
-    const name = dp.filename || cp.name || '';
+    const name = headerWords(dp.filename || params(rawUtf8(ctypeField)).name || '');
     out.push({
       name,
       filename: name.toLowerCase(),
