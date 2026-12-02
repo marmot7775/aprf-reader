@@ -59,7 +59,8 @@ def test_absent_count_is_missing_not_zero(tmp_path):
     assert s.trend(inbox) == [(0, 5000), (2, 5000)]
     assert s.changes == []
     out = to_terminal(read(p), color=False)
-    assert "5,000 every day" in out and "0 to 5,000" not in out
+    # Two of the three reports carry it, so "when reported", not "every day"
+    assert "5,000 when reported" in out and "0 to 5,000" not in out
     same([p])
 
 

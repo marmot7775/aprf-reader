@@ -48,20 +48,39 @@
     el.classList.toggle('error', !!error);
   }
 
+  // Only a file this large is taken to have failed for its size; any other failure is reported
+  const BIG_FILE = 256 * 1024 * 1024;
   async function readAll(entries) {
     // entries: [{ name, file }]; read in name order so results never depend on drop order
     const files = [];
-    for (const { name, file } of entries) files.push({ name, bytes: new Uint8Array(await file.arrayBuffer()) });
+    for (const { name, file } of entries) {
+      let bytes = null;
+      // A file past what the browser can hold in memory (about 2 GB) fails here. It is
+      // passed on with no bytes and skipped with a reason, so the other files are still read.
+      try { bytes = new Uint8Array(await file.arrayBuffer()); } catch (e) { if (!(file.size > BIG_FILE)) throw e; }
+      files.push({ name, bytes });
+    }
     return APRF.sortFiles(files);
   }
 
+  // A read that gave no summary. Whatever summary is on screen belongs to earlier files, so
+  // it is taken away, or it would pass for a reading of these; and the message is brought
+  // into view, since on a phone the status line is far above the results.
+  function failed(text) {
+    current = null;
+    $('results').hidden = true;
+    $('results').replaceChildren();
+    status(text, true);
+    $('status').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
+  }
+
   async function run(entries, label) {
-    if (!entries.length) { status('No report files found there.', true); return; }
+    if (!entries.length) { failed('No report files found there.'); return; }
     status('Reading ' + APRF.plural(entries.length, 'file') + '...');
     try {
       const loaded = await APRF.load(await readAll(entries));
       if (!loaded.reports.length) {
-        status('No APRF reports found in ' + APRF.plural(entries.length, 'file') + '. ' + (loaded.skipped[0] ? 'First problem: ' + loaded.skipped[0][1] + '.' : ''), true);
+        failed('No APRF reports found in ' + APRF.plural(entries.length, 'file') + '. ' + (loaded.skipped[0] ? 'First problem: ' + loaded.skipped[0][1] + '.' : ''));
         note(loaded, label === 'sample', 'none');
         return;
       }
@@ -70,7 +89,7 @@
       render();
       note(loaded, label === 'sample', loaded.skipped.length ? 'partial' : 'ok');
     } catch (e) {
-      status('Something went wrong reading those files: ' + e.message, true);
+      failed('Something went wrong reading those files: ' + e.message);
       note(null, label === 'sample', 'error');
     }
   }
@@ -164,14 +183,22 @@
   function chart(stream, col) {
     const name = stream.columns[col][1];
     const pts = stream.trend(col);
-    const span = Math.max(1, pts[pts.length - 1][0]);
+    // No day to draw: on every day some segment left the count out (aprf.js series)
+    if (!pts.length) return h('figure', { class: 'chart', style: 'margin:0' }, h('p', { class: 'name' }, name), h('p', { class: 'sub' }, 'No day has this count from every segment, so there is no daily sum to show.'));
+    // The chart covers the stream's days, first to last, not only the days that carry this count
+    const oneDay = stream.first === stream.last;
+    const span = Math.max(1, APRF.dayOffset(stream.first, stream.last));
     const W = 300; const H = 120; const L = 34; const R = 8; const T = 8; const B = 20;
     const top = nice(Math.max(...pts.map((p) => p[1])));
-    const x = (d) => L + (pts.length === 1 ? (W - L - R) / 2 : (d / span) * (W - L - R));
+    const x = (d) => L + (oneDay ? (W - L - R) / 2 : (d / span) * (W - L - R));
     const y = (v) => T + (1 - v / top) * (H - T - B);
     const svg = s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', tabindex: '0' });
     const latest = pts[pts.length - 1][1];
-    svg.setAttribute('aria-label', name + ' per day from ' + range(stream.first, stream.last) + '. Latest ' + APRF.fmt(latest) + '. Use the arrow keys to read each day.');
+    // The day the latest value belongs to, which is not the stream's last day when the count
+    // stopped being reported
+    const latestDay = APRF.addDays(stream.first, pts[pts.length - 1][0]);
+    const stopped = latestDay !== stream.last;
+    svg.setAttribute('aria-label', name + ' per day from ' + range(stream.first, stream.last) + '. ' + (stopped ? 'Last reported ' : 'Latest ') + APRF.fmt(latest) + ' on ' + when(latestDay, true) + '. Use the arrow keys to read each day.');
 
     for (const v of [0, top / 2, top]) {
       svg.append(s('line', { class: 'grid', x1: L, x2: W - R, y1: y(v), y2: y(v) }));
@@ -223,7 +250,8 @@
       const day = APRF.addDays(stream.first, at);
       cross.setAttribute('x1', x(at)); cross.setAttribute('x2', x(at)); cross.setAttribute('visibility', 'visible');
       if (p) { dot.setAttribute('cx', x(at)); dot.setAttribute('cy', y(p[1])); dot.setAttribute('visibility', 'visible'); } else dot.setAttribute('visibility', 'hidden');
-      const value = p ? APRF.fmt(p[1]) : 'no report';
+      // A day can have a report that does not carry this count
+      const value = p ? APRF.fmt(p[1]) : stream.byDay.has(day) ? 'no count' : 'no report';
       tip.replaceChildren(h('b', {}, value), h('span', {}, when(day, true)));
       if (announce) said.textContent = name + ', ' + when(day, true) + ': ' + value;
       tip.hidden = false;
@@ -238,7 +266,7 @@
     const nearest = (clientX) => {
       const box = svg.getBoundingClientRect();
       const vx = ((clientX - box.left) / box.width) * W;
-      const raw = pts.length === 1 ? 0 : ((vx - L) / (W - L - R)) * span;
+      const raw = oneDay ? 0 : ((vx - L) / (W - L - R)) * span;
       return Math.round(raw);
     };
     svg.addEventListener('pointermove', (e) => show(nearest(e.clientX)));
@@ -261,10 +289,15 @@
     });
 
     const vals = pts.map((p) => p[1]);
+    // "Daily" only when every report carries the count
+    const reports = stream.days.length;
+    const carried = pts.length === reports ? '' : ', on ' + pts.length + ' of ' + APRF.plural(reports, 'report');
+    const sub = pts.length > 1 ? (carried ? 'Range ' : 'Daily range ') + APRF.fmt(Math.min(...vals)) + ' to ' + APRF.fmt(Math.max(...vals)) + carried
+      : reports > 1 ? 'One day' + carried : 'One day so far';
     return h('figure', { class: 'chart', style: 'margin:0' },
       h('p', { class: 'name' }, name),
-      h('p', { class: 'latest' }, APRF.fmt(latest), ' ', h('small', {}, 'on ' + when(stream.last))),
-      h('p', { class: 'sub' }, pts.length > 1 ? 'Daily range ' + APRF.fmt(Math.min(...vals)) + ' to ' + APRF.fmt(Math.max(...vals)) : 'One day so far'),
+      h('p', { class: 'latest' }, APRF.fmt(latest), ' ', h('small', {}, (stopped ? 'last reported ' : 'on ') + when(latestDay))),
+      h('p', { class: 'sub' }, sub),
       svg, tip, said);
   }
 

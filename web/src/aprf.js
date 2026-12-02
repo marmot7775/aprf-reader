@@ -13,8 +13,9 @@
   const usesSdi = (v) => !NO_SDI.includes(v.split(' ')[0].replace(/[;,.]+$/, '').toUpperCase());
   // JavaScript numbers are exact only up to here
   const MAX_COUNT = Number.MAX_SAFE_INTEGER;
-  // Counts where a jump up is bad news, or a drop is
-  const CHANGES = { unwanted: 'rise', negative: 'rise', inbox: 'fall' };
+  // Counts where a jump up is bad news, or a drop is. No prototype, so a count named
+  // constructor or toString is not found here as if it were one of these.
+  const CHANGES = Object.assign(Object.create(null), { unwanted: 'rise', negative: 'rise', inbox: 'fall' });
   // A move must be at least two of the stream's steps, and never needs to be more than 200:
   // Comcast counts in steps of 100. Section 6 leaves bucketing and bucket size to each provider.
   const MIN_MOVE = 200;
@@ -54,8 +55,11 @@
   // Placement names section 6 gives as examples; engagement names section 5.2.2 lists
   const NAMED_CLASSIFICATION = ['inbox', 'unwanted', 'forwarded', 'promotional'];
   // sdi as published in DNS (section 4): a header field name, a comma, one separator character.
-  // Section 4.1: the separator MUST NOT be any of ";=,". The field name may hold ";" itself.
-  const SDI_FORMAT = /^[!-9;-~]+,[^\s;=,]$/;
+  // Section 4.3: the separator MUST be a printable ASCII character and MUST NOT be any of ";=,".
+  // The field name may hold ";" itself.
+  const SDI_FORMAT = /^[!-9;-~]+,[!-+\--:<>-~]$/;
+  // Section 4.3: "There MUST be a limit of four parts within the header."
+  const MAX_SEGMENT_PARTS = 4;
   const ONE_DAY = 'not one UTC day from 00:00:00 to 23:59:59, which draft section 5.1 requires';
 
   // ---- report.py ----
@@ -137,6 +141,7 @@
     const segments = body.map(segment);
     const source = headerText(h, 'source');
     const version = headerText(h, 'version');
+    const sdi = text(h.sdi_used) || '';
     return {
       source: source || 'unknown',
       dkim_domain: h.dkim_domain,
@@ -145,24 +150,72 @@
       report_start: h.report_start + 0,
       report_end: h.report_end + 0,
       version,
-      // Comcast's beta sends " - N/A - Beta - Not in use"
-      sdi_used: (text(h.sdi_used) || '').replace(/^[ -]+|[ -]+$/g, ''),
+      // Comcast's beta sends " - N/A - Beta - Not in use"; a well-formed value is kept whole,
+      // since its separator may be a hyphen
+      sdi_used: SDI_FORMAT.test(sdi) ? sdi : sdi.replace(/^[ -]+|[ -]+$/g, ''),
       contact_info: text(h.contact_info) || '',
       extra_info: text(h.extra_info) || '',
       segments,
       warnings: reportWarnings(h, segments).concat(body.flatMap((s, i) => (s && typeof s === 'object' && typeof s.segment === 'string'
-        ? [['segment is a string; section 5.2.2 says a list of strings. Read as a one-item list', 'body[' + i + ']']] : []))),
+        ? [['segment is a string; section 5.2.2 says a list of strings. Read as a one-item list', 'body[' + i + ']']] : [])),
+      segments.flatMap((g, i) => (g.path.length > MAX_SEGMENT_PARTS
+        ? [['segment has ' + g.path.length + ' parts; section 4.3 allows four. Read as given', 'body[' + i + ']']] : []))),
       // Section 8: the report's date is its ending date, in UTC
       day,
     };
   }
 
+  // One label as Punycode (RFC 3492 section 6.3), as Python's punycode codec writes it
+  function punycode(label) {
+    const cps = [...label].map((c) => c.codePointAt(0));
+    let out = cps.filter((c) => c < 128).map((c) => String.fromCharCode(c)).join('');
+    const basic = out.length;
+    if (basic) out += '-';
+    const digit = (d) => String.fromCharCode(d < 26 ? 97 + d : 22 + d);
+    let n = 128; let delta = 0; let bias = 72;
+    for (let h = basic; h < cps.length; delta++, n++) {
+      const m = cps.reduce((least, c) => (c >= n && c < least ? c : least), Infinity);
+      delta += (m - n) * (h + 1);
+      n = m;
+      for (const c of cps) {
+        if (c < n) delta++;
+        if (c !== n) continue;
+        let q = delta;
+        for (let k = 36; ; k += 36) {
+          const t = k <= bias ? 1 : k >= bias + 26 ? 26 : k - bias;
+          if (q < t) break;
+          out += digit(t + ((q - t) % (36 - t)));
+          q = Math.floor((q - t) / (36 - t));
+        }
+        out += digit(q);
+        // Bias adaptation (section 6.1)
+        delta = Math.floor(delta / (h === basic ? 700 : 2));
+        delta += Math.floor(delta / (h + 1));
+        let k = 0;
+        for (; delta > 455; k += 36) delta = Math.floor(delta / 35);
+        bias = k + Math.floor((36 * delta) / (delta + 38));
+        delta = 0;
+        h++;
+      }
+    }
+    return out;
+  }
   // DNS names compare without case, and bücher.example is xn--bcher-kva.example.
-  // Only plain letters, digits, dots and hyphens are converted, as in report.py.
+  // The same rule as report.py name_key, step for step: only names of letters, digits, dots
+  // and hyphens are converted; each character in lower case, NFKC, then every label that is
+  // not ASCII as xn-- and its Punycode. ß and final sigma stay letters of their own. The
+  // browser's URL parser is not used: it reads some names as IPv4 and refuses others.
+  const PLAIN_NAME = /^[\p{L}\p{N}.-]+$/u;
+  const isAscii = (t) => /^[\x00-\x7f]*$/.test(t);
   function nameKey(domain) {
     const d = domain.toLowerCase();
-    if (/^[\x00-\x7f]*$/.test(d) || !/^[\p{L}\p{N}.-]+$/u.test(d)) return d;
-    try { return new URL('http://' + d + '/').hostname; } catch (e) { return d; }
+    if (isAscii(d) || !PLAIN_NAME.test(d)) return d;
+    let n = domain;
+    // Twice, since NFKC can bring back a capital (a script H becomes H); character by
+    // character, so a capital sigma is a small sigma wherever it stands
+    for (let i = 0; i < 2; i++) n = [...n].map((c) => c.toLowerCase()).join('').normalize('NFKC');
+    if (!PLAIN_NAME.test(n)) return d;
+    return n.split('.').map((label) => (isAscii(label) ? label : 'xn--' + punycode(label))).join('.');
   }
   const streamKey = (r) => [r.source, nameKey(r.dkim_domain), r.dkim_selector.toLowerCase()];
   // Section 5.2.1 requires source and version; a report without one is still read, with a warning
@@ -247,8 +300,165 @@
   }
   const isGzip = (b) => b.length > 1 && b[0] === 0x1f && b[1] === 0x8b;
 
+  const BAD_GZIP = 'not a readable gzip file';
+  const TOO_BIG_UNPACKED = 'larger than 10 MB unpacked';
+  const LEN_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+  const LEN_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+  const DIST_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+  const DIST_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+  const CODE_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+  // A canonical Huffman code from its code lengths: how many codes of each length, and the
+  // symbols in code order. A code that uses more than its bits allow is refused, and so is
+  // one that leaves some unused, as zlib refuses it: only a lone one-bit code may be
+  // incomplete, and never the code for the code lengths (codes true).
+  function huffman(lengths, codes) {
+    const count = new Uint16Array(16);
+    for (const l of lengths) count[l]++;
+    const offs = new Uint16Array(16);
+    let left = 1;
+    let longest = 0;
+    for (let len = 1; len <= 15; len++) {
+      left = left * 2 - count[len];
+      if (left < 0) throw new ReportError(BAD_GZIP);
+      if (count[len]) longest = len;
+      if (len < 15) offs[len + 1] = offs[len] + count[len];
+    }
+    if (left > 0 && longest && (codes || longest !== 1)) throw new ReportError(BAD_GZIP);
+    const symbol = new Uint16Array(lengths.length);
+    lengths.forEach((l, sym) => { if (l) symbol[offs[l]++] = sym; });
+    return { count, symbol };
+  }
+  let FIXED = null;
+  // One deflate stream (RFC 1951) starting at b[at]: { data, end }, end being the byte after
+  // it. The browser's DecompressionStream does not say where a stream ends and refuses any
+  // byte after it, so it cannot read a gzip file of several members or one padded with
+  // zeros, both of which Python reads. room is how many bytes it may unpack.
+  function inflate(b, at, room) {
+    const bad = () => new ReportError(BAD_GZIP);
+    let out = new Uint8Array(Math.min(room, Math.max(4096, (b.length - at) * 4)));
+    let n = 0;
+    const put = (byte) => {
+      if (n >= room) throw new ReportError(TOO_BIG_UNPACKED);
+      if (n === out.length) { const more = new Uint8Array(Math.min(room, out.length * 2)); more.set(out); out = more; }
+      out[n++] = byte;
+    };
+    let buf = 0;
+    let have = 0;
+    const bits = (need) => {
+      while (have < need) {
+        if (at >= b.length) throw bad();
+        buf |= b[at++] << have;
+        have += 8;
+      }
+      const v = buf & ((1 << need) - 1);
+      buf >>>= need;
+      have -= need;
+      return v;
+    };
+    const decode = (h) => {
+      let code = 0; let first = 0; let index = 0;
+      for (let len = 1; len <= 15; len++) {
+        code |= bits(1);
+        const count = h.count[len];
+        if (code - count < first) return h.symbol[index + (code - first)];
+        index += count;
+        first = (first + count) << 1;
+        code <<= 1;
+      }
+      throw bad();
+    };
+    for (let last = 0; !last;) {
+      last = bits(1);
+      const type = bits(2);
+      if (type === 0) {
+        // Stored: the rest of this byte is skipped, then a length and its complement
+        buf = 0; have = 0;
+        if (at + 4 > b.length) throw bad();
+        const len = b[at] | (b[at + 1] << 8);
+        if ((len ^ 0xffff) !== (b[at + 2] | (b[at + 3] << 8)) || at + 4 + len > b.length) throw bad();
+        at += 4;
+        for (let i = 0; i < len; i++) put(b[at++]);
+        continue;
+      }
+      if (type === 3) throw bad();
+      let lit; let dist;
+      if (type === 1) {
+        if (!FIXED) {
+          const l = new Uint8Array(288).fill(8, 0, 144).fill(9, 144, 256).fill(7, 256, 280).fill(8, 280);
+          // 32 distance codes fill the five bits; the last two are never valid (ds > 29 below)
+          FIXED = [huffman(l), huffman(new Uint8Array(32).fill(5))];
+        }
+        [lit, dist] = FIXED;
+      } else {
+        const nlen = bits(5) + 257; const ndist = bits(5) + 1; const ncode = bits(4) + 4;
+        if (nlen > 286 || ndist > 30) throw bad();
+        const cl = new Uint8Array(19);
+        for (let i = 0; i < ncode; i++) cl[CODE_ORDER[i]] = bits(3);
+        const clh = huffman(cl, true);
+        const lens = new Uint8Array(nlen + ndist);
+        for (let i = 0; i < lens.length;) {
+          const sym = decode(clh);
+          if (sym < 16) { lens[i++] = sym; continue; }
+          if (sym === 16 && !i) throw bad();
+          const prev = sym === 16 ? lens[i - 1] : 0;
+          let rep = sym === 16 ? 3 + bits(2) : sym === 17 ? 3 + bits(3) : 11 + bits(7);
+          if (i + rep > lens.length) throw bad();
+          while (rep--) lens[i++] = prev;
+        }
+        if (!lens[256]) throw bad();
+        lit = huffman(lens.subarray(0, nlen));
+        dist = huffman(lens.subarray(nlen));
+      }
+      for (;;) {
+        const sym = decode(lit);
+        if (sym < 256) { put(sym); continue; }
+        if (sym === 256) break;
+        if (sym > 285) throw bad();
+        const len = LEN_BASE[sym - 257] + bits(LEN_EXTRA[sym - 257]);
+        const ds = decode(dist);
+        if (ds > 29) throw bad();
+        const back = DIST_BASE[ds] + bits(DIST_EXTRA[ds]);
+        if (back > n) throw bad();
+        for (let i = 0; i < len; i++) put(out[n - back]);
+      }
+    }
+    return { data: out.subarray(0, n), end: at };
+  }
+
+  // A gzip file as Python's gzip module reads it (RFC 1952): one member after another, each
+  // with its checksum and length checked, and zero bytes after a member skipped as padding
+  function gunzipMembers(b) {
+    const bad = () => new ReportError(BAD_GZIP);
+    const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    const parts = [];
+    let size = 0;
+    for (let at = 0; at < b.length;) {
+      if (at + 10 > b.length || b[at] !== 0x1f || b[at + 1] !== 0x8b || b[at + 2] !== 8) throw bad();
+      const flags = b[at + 3];
+      at += 10;
+      // Extra field, file name, comment, header checksum
+      if (flags & 4) { if (at + 2 > b.length) throw bad(); at += 2 + view.getUint16(at, true); }
+      for (const flag of [8, 16]) if (flags & flag) { at = b.indexOf(0, at) + 1; if (!at) throw bad(); }
+      if (flags & 2) at += 2;
+      const member = inflate(b, at, MAX_BYTES - size);
+      at = member.end;
+      if (at + 8 > b.length || view.getUint32(at, true) !== crc32(member.data) || view.getUint32(at + 4, true) !== member.data.length) throw bad();
+      at += 8;
+      parts.push(member.data);
+      size += member.data.length;
+      while (at < b.length && b[at] === 0) at++;
+    }
+    if (parts.length === 1) return parts[0];
+    const out = new Uint8Array(size);
+    let to = 0;
+    for (const p of parts) { out.set(p, to); to += p.length; }
+    return out;
+  }
+
+  // Without a format, a gzip file; with 'deflate-raw', one zip member
   async function gunzip(bytes, format) {
-    const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format || 'gzip')).getReader();
+    if (!format) return gunzipMembers(bytes);
+    const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format)).getReader();
     const chunks = [];
     let size = 0;
     try {
@@ -256,12 +466,12 @@
         const { done, value } = await reader.read();
         if (done) break;
         size += value.length;
-        if (size > MAX_BYTES) throw new ReportError('larger than 10 MB unpacked');
+        if (size > MAX_BYTES) throw new ReportError(TOO_BIG_UNPACKED);
         chunks.push(value);
       }
     } catch (e) {
       reader.cancel().catch(() => {});
-      throw e instanceof ReportError ? e : new ReportError('not a readable gzip file');
+      throw e instanceof ReportError ? e : new ReportError(BAD_GZIP);
     }
     const out = new Uint8Array(size);
     let at = 0;
@@ -311,6 +521,24 @@
     return out;
   }
 
+  // Header text as Python's email package gives it, in two steps. First, bytes past ASCII
+  // sent as they are (a header line is one char per byte here) are read as UTF-8.
+  const rawUtf8 = (s) => (/[\x80-\xff]/.test(s) ? new TextDecoder().decode(bytesOf(s)) : s);
+  // Then RFC 2047 encoded words (=?charset?B or Q?text?=) are decoded, with the space between
+  // two words in a row dropped. A provider name or signing domain outside ASCII has to travel
+  // as one, and some mailers encode every attachment name.
+  const ENCODED_WORD = '=\\?[^?\\s]+\\?[bBqQ]\\?[^?\\s]*\\?=';
+  const BETWEEN_WORDS = new RegExp('(' + ENCODED_WORD + ')\\s+(?=' + ENCODED_WORD + ')', 'g');
+  function headerWords(s) {
+    if (!s.includes('=?')) return s;
+    return s.replace(BETWEEN_WORDS, '$1').replace(/=\?([^?\s]+)\?([bBqQ])\?([^?\s]*)\?=/g, (all, charset, how, text) => {
+      try {
+        const raw = how === 'b' || how === 'B' ? atob(text) : decodeQP(text.replace(/_/g, ' '));
+        return new TextDecoder(charset.split('*')[0]).decode(bytesOf(raw));
+      } catch (e) { return all; }
+    });
+  }
+
   function decodeQP(s) {
     return s.replace(/=\r?\n/g, '').replace(/=([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
   }
@@ -331,8 +559,7 @@
     }
     const ctypeField = fields['content-type'] || 'text/plain';
     const ctype = ctypeField.split(';')[0].trim().toLowerCase() || 'text/plain';
-    // shortcut: subjects are not decoded from RFC 2047 encoded words; a report subject is plain ASCII
-    if (!owner) owner = { subject: (fields.subject || '').split(/\s+/).filter(Boolean).join(' '), ctype };
+    if (!owner) owner = { subject: headerWords(rawUtf8(fields.subject || '')).split(/\s+/).filter(Boolean).join(' '), ctype };
     const cp = params(ctypeField);
     if (ctype.startsWith('multipart/') && cp.boundary) {
       const esc = cp.boundary.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -354,14 +581,14 @@
     }
     if (ctype === 'message/rfc822') return mimeParts(body, out, depth + 1, null);
     const disp = fields['content-disposition'] || '';
-    const dp = params(disp);
+    const dp = params(rawUtf8(disp));
     const enc = (fields['content-transfer-encoding'] || '').trim().toLowerCase();
     let data;
     if (enc === 'base64') {
       try { data = bytesOf(atob(body.replace(/[^A-Za-z0-9+/=]/g, '').replace(/=+(?=[^=])/g, ''))); } catch (e) { data = new Uint8Array(0); }
     } else if (enc === 'quoted-printable') data = bytesOf(decodeQP(body));
     else data = bytesOf(body);
-    const name = dp.filename || cp.name || '';
+    const name = headerWords(dp.filename || params(rawUtf8(ctypeField)).name || '');
     out.push({
       name,
       filename: name.toLowerCase(),
@@ -452,6 +679,8 @@
       if (lower.endsWith('.zip') || lower.endsWith('.mbox')) return { skip: [label, 'a zip or mailbox inside a zip is not read; unzip it first'] };
       if (e.flags & 1) return { skip: [label, 'encrypted in the zip'] };
       if (e.usize > MAX_BYTES) return { skip: [label, 'larger than 10 MB'] };
+      // Stored and deflate only: a browser has no bzip2 or LZMA, and load.py skips them to match
+      if (e.method !== 0 && e.method !== 8) return { skip: [label, 'packed in the zip with a method this reader does not unpack, such as bzip2 or LZMA; zip it again the standard way'] };
       let data;
       try { data = await unzipEntry(bytes, e); } catch (err) {
         if (!(err instanceof ReportError)) throw err;
@@ -466,18 +695,27 @@
   const isMbox = (name) => baseName(name) === 'mbox' || baseName(name).endsWith('.mbox');
   const wanted = (name) => SUFFIXES.some((s) => baseName(name).endsWith(s)) || isMbox(name);
 
-  // Like Python's mailbox.mbox: every line starting "From " opens a message
-  function mboxMessages(raw) {
+  // Like Python's mailbox.mbox: every line starting "From " opens a message. The mailbox is
+  // split on its bytes and each message is returned as a view of them, so a mailbox is never
+  // one string: a string holds about 512 MB at most, and a whole mailbox export can be larger.
+  const FROM = [0x46, 0x72, 0x6f, 0x6d, 0x20];
+  function mboxMessages(b) {
     const starts = [];
-    const re = /^From /gm;
-    let m;
-    while ((m = re.exec(raw))) starts.push(m.index);
+    for (let i = 0; i >= 0 && i < b.length; i = b.indexOf(10, i) + 1 || -1) {
+      if (FROM.every((c, j) => b[i + j] === c)) starts.push(i);
+    }
     return starts.map((at, i) => {
-      const msg = raw.slice(at, i + 1 < starts.length ? starts[i + 1] : raw.length);
-      const nl = msg.indexOf('\n');
-      return nl < 0 ? '' : msg.slice(nl + 1);
+      const end = i + 1 < starts.length ? starts[i + 1] : b.length;
+      const nl = b.indexOf(10, at);
+      return b.subarray(nl < 0 || nl >= end ? end : nl + 1, end);
     });
   }
+  const NO_MESSAGES = 'no messages found; a mailbox export starts each message with a From line';
+  // One message is read as a string, so it has to fit in one with room to spare
+  const MAX_MESSAGE = 256 * 1024 * 1024;
+  const MESSAGE_TOO_LARGE = 'larger than 256 MB, more than the page reads in one message; the command line reads it';
+  // A file the browser could not hand over at all (ui/app.js readAll): bytes is null
+  const FILE_TOO_LARGE = 'too large for the browser to read; the command line reads it, or export a smaller mailbox';
 
   // Counts compared without regard to key order, as Python compares dicts
   const canon = (segs) => JSON.stringify(segs.map((g) => [g.path,
@@ -503,17 +741,24 @@
     return new RegExp('^' + pattern + '$', 'su').test(fold(actual));
   }
   // Section 8: the ending date, then domain, selector and source with spaces removed
-  // What stands in for a rolled-up selector (header "*") or domain (header "*.example.org") in
-  // the name and subject is unsettled in -01: "!" and an empty field have been proposed on the
-  // list. Accept those and "*" until -02 decides; revisit then. Thread on the -01 I-D Action:
-  // https://mailarchive.ietf.org/arch/msg/mailmaint/qA9kIVnK5-9w1uvL48x6wleAUMk/
-  const ROLLUP_STANDINS = ['!', '', '*'];
-  // Section 8 bases for a report, the header's own spelling first
+  // The note that ends section 8 of -01: "I'd like to suggest that if the discovery was based on
+  // a wildcard record that the <DKIM Selector> above be an "!", or we just omit it completely
+  // (and have two underscores in a row)." A report does not say how its destination was
+  // discovered, so both forms are accepted for any selector. Revisit at -02.
+  const SELECTOR_STANDINS = ['!', ''];
+  // -01 proposes nothing for a rolled-up domain (header "*.example.org"). The same stand-ins and
+  // "*" in place of the whole domain are still read, now with a warning: the name then no
+  // longer says which domain the report is for.
+  const DOMAIN_STANDINS = ['!', '', '*'];
+  const DOMAIN_STANDIN = 'stands in for the whole rolled-up domain; the note in section 8 suggests "!" or an ' +
+    'empty field for the selector only';
+  // Section 8 bases for a report, the header's own spelling first, then the bases that stand in
+  // for the whole of a rolled-up domain
   function reportNames(r) {
-    const sels = [r.dkim_selector].concat(r.dkim_selector === '*' ? ROLLUP_STANDINS : []);
-    const doms = [r.dkim_domain].concat(r.dkim_domain.startsWith('*.') ? ROLLUP_STANDINS : []);
+    const sels = [...new Set([r.dkim_selector].concat(SELECTOR_STANDINS))];
     const src = r.source.replace(/ /g, '');
-    return [...new Set(doms.flatMap((d) => sels.map((s) => r.day.replace(/-/g, '') + '_' + d + '_' + s + '_' + src)))];
+    const bases = (doms) => doms.flatMap((d) => sels.map((s) => r.day.replace(/-/g, '') + '_' + d + '_' + s + '_' + src));
+    return [bases([r.dkim_domain]), r.dkim_domain.startsWith('*.') ? bases(DOMAIN_STANDINS) : []];
   }
 
   function mailWarnings(mail, items) {
@@ -523,14 +768,16 @@
     if (mail.ctype !== want) out.push(['attachment Content-Type is not application/json, or application/gzip when compressed (sections 8 and 8.1)', mail.ctype]);
     if (items.length > 1) out.push(['one attachment holds several reports; the section 8 name and subject fit one', items.length + ' reports']);
     else if (!(items[0] instanceof ReportError)) {
-      const bases = reportNames(items[0]);
+      const [bases, rolled] = reportNames(items[0]);
       const base = bases[0];
       const ext = mail.gz ? '.json.gz' : '.json';
       const file = base + ext;
-      if (bases.some((b) => fold(mail.name) === fold(b + ext))) { /* matches */ } else if (bases.some((b) => loose(b + ext, mail.name))) out.push([NAME_UNSAFE, mail.name + '; section 8 gives ' + file]);
+      if (bases.some((b) => fold(mail.name) === fold(b + ext))) { /* matches */ } else if (rolled.some((b) => fold(mail.name) === fold(b + ext))) out.push(['attachment name ' + DOMAIN_STANDIN, mail.name + '; section 8 gives ' + file]);
+      else if (bases.concat(rolled).some((b) => loose(b + ext, mail.name))) out.push([NAME_UNSAFE, mail.name + '; section 8 gives ' + file]);
       else out.push(['attachment name does not follow section 8: <yyyymmdd>_<DKIM domain>_<DKIM selector>_<source>.json', (mail.name || '(none)') + '; expected ' + file]);
       const subj = 'APRF: ' + base;
-      if (bases.some((b) => fold(mail.subject) === fold('APRF: ' + b))) { /* matches */ } else if (bases.some((b) => loose('APRF: ' + b, mail.subject))) out.push([SUBJECT_UNSAFE, mail.subject + '; section 8 gives ' + subj]);
+      if (bases.some((b) => fold(mail.subject) === fold('APRF: ' + b))) { /* matches */ } else if (rolled.some((b) => fold(mail.subject) === fold('APRF: ' + b))) out.push(['subject ' + DOMAIN_STANDIN, mail.subject + '; section 8 gives ' + subj]);
+      else if (bases.concat(rolled).some((b) => loose('APRF: ' + b, mail.subject))) out.push([SUBJECT_UNSAFE, mail.subject + '; section 8 gives ' + subj]);
       else out.push(['subject does not follow section 8: APRF: <yyyymmdd>_<DKIM domain>_<DKIM selector>_<source>', (mail.subject || '(none)') + '; expected ' + subj]);
     }
     return out;
@@ -619,6 +866,7 @@
       else for (const [w, d, m, digest] of r.payloads) add(w, d, m, digest);
     };
     const ready = await Promise.all(files.map(async ({ name, bytes }) => {
+      if (!bytes) return { skip: [name, FILE_TOO_LARGE] };
       if (isMbox(name)) return null;
       if (!baseName(name).endsWith('.zip')) return prepare(name, bytes);
       try { return { zip: await zipFiles(name, bytes, prepare) }; } catch (e) {
@@ -635,11 +883,22 @@
         if (isMbox(name)) {
           // An mbox can be large, so only its attachments are size-checked
           let without = 0;
-          const msgs = mboxMessages(latin1(bytes));
+          const msgs = mboxMessages(bytes);
+          if (!msgs.length) {
+            // No line starts "From ": often one saved email named .mbox, which is read as that email
+            const found = bytes.length > MAX_BYTES ? [] : await attachments(latin1(bytes), name);
+            if (!found.length) out.skipped.push([name, NO_MESSAGES]);
+            for (const [w, d, m] of found) add(w, d, m, await sha256(d));
+            continue;
+          }
           for (let i = 0; i < msgs.length; i++) {
             const label = name + ' message ' + (i + 1);
+            if (msgs[i].length > MAX_MESSAGE) {
+              out.skipped.push([label, MESSAGE_TOO_LARGE]);
+              continue;
+            }
             let found;
-            try { found = await attachments(msgs[i], label); } catch (e) {
+            try { found = await attachments(latin1(msgs[i]), label); } catch (e) {
               if (!(e instanceof ReportError)) throw e;
               out.skipped.push([label, e.message]);
               continue;
@@ -710,16 +969,27 @@
     }
 
     // [day offset from first, sum across segments] for each report day; null for a day whose
-    // segments do not carry the count, which is missing, not zero
+    // segments do not carry the count, which is missing, not zero. So is a day when a segment
+    // leaves out a count it carries on another day: the sum of the rest is not the day's count.
+    // A segment that never carries the count, or is not in the day's report, does not do that.
+    const seriesOf = [];
     const series = (col) => {
+      if (seriesOf[col]) return seriesOf[col];
       const [a, k] = s.columns[col];
-      return days.map((d) => {
-        const have = byDay.get(d).segments.filter((seg) => Object.hasOwn(seg[a], k)).map((seg) => seg[a][k]);
-        return [between(s.first, d), have.length ? have.reduce((t, v) => t + v, 0) : null];
-      });
+      const has = (seg) => Object.hasOwn(seg[a], k);
+      const carriers = new Set();
+      for (const r of byDay.values()) for (const seg of r.segments) if (has(seg)) carriers.add(JSON.stringify(seg.path));
+      return (seriesOf[col] = days.map((d) => {
+        const segs = byDay.get(d).segments;
+        const have = segs.filter(has).map((seg) => seg[a][k]);
+        const partial = segs.some((seg) => !has(seg) && carriers.has(JSON.stringify(seg.path)));
+        return [between(s.first, d), have.length && !partial ? have.reduce((t, v) => t + v, 0) : null];
+      }));
     };
     // The series without its missing days; a skipped day leaves a gap in the line
     s.trend = (col) => series(col).filter((p) => p[1] !== null);
+    // The whole series, missing days as null, for a view that tells "no count" from "no report"
+    s.series = series;
 
     // The step every count is a multiple of: 100 for Comcast's buckets, 1 for exact counts, 0
     // when every count is zero. A move of one step is rounding, so a change is two, up to 200.
@@ -758,11 +1028,19 @@
     s.changes = s.changeList.map((c) => c.text);
 
     const notes = [];
+    // pv is the day before's version; stated is the last version a report gave. A missing
+    // version has its own warning and is not the provider marking a change (section 5.2.1).
     let pv = null;
+    let stated = '';
     for (const d of days) {
       const r = byDay.get(d);
-      if (pv !== null && r.version !== pv) notes.push('Report version changed from ' + pv + ' to ' + r.version + ' on ' + d + ': the provider may have changed what a category counts.');
+      if (pv !== null && r.version !== pv) {
+        if (!r.version) notes.push('Report version is missing on ' + d + '.');
+        else if (!stated) notes.push('Reports carry a version from ' + d + ': ' + r.version + '.');
+        else if (r.version !== stated) notes.push('Report version changed from ' + stated + ' to ' + r.version + ' on ' + d + ': the provider may have changed what a category counts.');
+      }
       pv = r.version;
+      stated = r.version || stated;
     }
     // "TBD" is the draft samples' placeholder
     const extra = [...new Set(days.map((d) => byDay.get(d).extra_info))].filter((t) => t !== '' && t !== 'TBD').sort(cmp);
@@ -853,12 +1131,13 @@
     return lines.join('\n') + '\n';
   }
 
-  // Line over [day offset, value] points, broken where days are missing
-  function spark(points) {
+  // Line over [day offset, value] points, broken where days are missing. span is the stream's
+  // last day offset, so a count that stops early stops early on the line.
+  function spark(points, span) {
     if (points.length < 2) return '';
     const w = 96; const h = 20;
     const top = Math.max(...points.map((p) => p[1])) || 1;
-    const step = w / points[points.length - 1][0];
+    const step = w / span;
     const path = [];
     let prev = null;
     for (const [x, v] of points) {
@@ -902,7 +1181,7 @@ tr.gap td{background:var(--gap);color:var(--muted)}tr.trend td{border-bottom:2px
       parts.push('<p class=muted>' + esc(span(s)) + '</p><div class=wrap><table><thead><tr><th>Day<th>Segment');
       parts.push(cols.map((c) => '<th>' + esc(c)).join('') + '</thead><tbody>');
       parts.push('<tr class=trend><td>Trend<td class=muted>sum per day');
-      parts.push(cols.map((_, i) => '<td>' + spark(s.trend(i))).join(''));
+      parts.push(cols.map((_, i) => '<td>' + spark(s.trend(i), between(s.first, s.last))).join(''));
       for (const row of s.rows) {
         if (row.segment === null) parts.push('<tr class=gap><td>' + rowDay(row) + '<td>no report' + '<td>'.repeat(cols.length));
         else parts.push('<tr><td>' + row.day + '<td>' + esc(row.segment) + row.values.map((v) => '<td>' + n(v)).join(''));
@@ -927,8 +1206,11 @@ tr.gap td{background:var(--gap);color:var(--muted)}tr.trend td{border-bottom:2px
     [/inside a zip is not read/, 'nested_archive'],
     [/^encrypted in the zip$/, 'encrypted'],
     [/^larger than /, 'too_large'],
+    [/^too large for the browser/, 'too_large'],
     [/could not be unpacked/, 'unpack_failed'],
+    [/does not unpack/, 'unpack_failed'],
     [/with no report attached$/, 'no_report_attached'],
+    [/^no messages found/, 'no_report_attached'],
     [/report files in one zip$/, 'zip_too_many'],
   ];
   // Anything unmatched is 'parse_failed': a parse failure, which is the one skip

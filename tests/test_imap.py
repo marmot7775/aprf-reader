@@ -72,6 +72,27 @@ def test_fetch_is_read_only_and_batched(monkeypatch):
     assert fake.calls[-1] == ("logout",)
 
 
+def test_search_reply_in_several_lines_is_read_whole():
+    # imaplib returns one list item per untagged SEARCH line the server sent
+    class TwoLines(FakeImap):
+        def uid(self, command, *args):
+            if command == "SEARCH":
+                return "OK", [b"100 101", b"102"]
+            return super().uid(command, *args)
+
+    got = list(fetch("imap.example.com", "u", "right", "APRF", conn=TwoLines(mails(3))))
+    assert [label.rsplit(" ", 1)[1] for label, _ in got] == ["100", "101", "102"]
+
+
+@pytest.mark.parametrize("reply", [[None], [b""], [], [b"", None]])
+def test_search_reply_with_no_matches_reads_nothing(reply):
+    class Nothing(FakeImap):
+        def uid(self, command, *args):
+            return "OK", reply
+
+    assert list(fetch("imap.example.com", "u", "right", conn=Nothing({}))) == []
+
+
 def test_criteria():
     assert criteria() == ["SUBJECT", '"APRF:"']
     assert criteria(date(2026, 10, 1)) == ["SUBJECT", '"APRF:"', "SINCE", "01-Oct-2026"]

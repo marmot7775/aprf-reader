@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from functools import cached_property
 from math import gcd
 
-from .report import ENGAGEMENT_NAMES, PLACEMENT_NAMES, Report, uses_sdi
+from .report import ENGAGEMENT_NAMES, PLACEMENT_NAMES, Report, name_order, uses_sdi
 
 
 # Counts where a jump up is bad news, or a drop is
@@ -63,7 +63,7 @@ class Stream:
 
     def _names(self, attr: str, order: tuple[str, ...]) -> list[str]:
         seen = {k for r in self.by_day.values() for s in r.segments for k in getattr(s, attr)}
-        return [k for k in order if k in seen] + sorted(seen - set(order))
+        return [k for k in order if k in seen] + sorted(seen - set(order), key=name_order)
 
     @cached_property
     def columns(self) -> list[tuple[str, str]]:
@@ -91,12 +91,17 @@ class Stream:
 
     def _series(self, col: int) -> list[tuple[int, int | None]]:
         """(day offset from first, sum across segments) for each report day; None for a
-        day whose segments do not carry this count, which is missing, not zero."""
+        day whose segments do not carry this count, which is missing, not zero. So is a day
+        when a segment leaves out a count it carries on another day: the sum of the rest is
+        not the day's count. A segment that never carries the count, or is not in the day's
+        report at all, does not make the day missing."""
         a, k = self.columns[col]
+        carriers = {s.path for r in self.by_day.values() for s in r.segments if k in getattr(s, a)}
         out = []
         for d, r in sorted(self.by_day.items()):
             have = [getattr(s, a)[k] for s in r.segments if k in getattr(s, a)]
-            out.append(((d - self.first).days, sum(have) if have else None))
+            partial = any(k not in getattr(s, a) and s.path in carriers for s in r.segments)
+            out.append(((d - self.first).days, sum(have) if have and not partial else None))
         return out
 
     def trend(self, col: int) -> list[tuple[int, int]]:
@@ -153,15 +158,23 @@ class Stream:
     @cached_property
     def notes(self) -> list[str]:
         out = []
+        # prev is the day before's version; stated is the last version a report gave. A missing
+        # version has its own warning and is not the provider marking a change (section 5.2.1).
         prev: str | None = None
+        stated = ""
         for d, r in sorted(self.by_day.items()):
             if prev is not None and r.version != prev:
-                out.append(f"Report version changed from {prev} to {r.version} on {d}: "
-                           "the provider may have changed what a category counts.")
-            prev = r.version
+                if not r.version:
+                    out.append(f"Report version is missing on {d}.")
+                elif not stated:
+                    out.append(f"Reports carry a version from {d}: {r.version}.")
+                elif r.version != stated:
+                    out.append(f"Report version changed from {stated} to {r.version} on {d}: "
+                               "the provider may have changed what a category counts.")
+            prev, stated = r.version, r.version or stated
         # "TBD" is the draft samples' placeholder
-        out += [f"Provider note: {t}" for t in sorted({r.extra_info for r in self.by_day.values()} - {"", "TBD"})]
-        sdi = sorted({r.sdi_used for r in self.by_day.values() if uses_sdi(r.sdi_used)})
+        out += [f"Provider note: {t}" for t in sorted({r.extra_info for r in self.by_day.values()} - {"", "TBD"}, key=name_order)]
+        sdi = sorted({r.sdi_used for r in self.by_day.values() if uses_sdi(r.sdi_used)}, key=name_order)
         if sdi:
             out.append("SDI used: " + ", ".join(sdi))
         return out
@@ -172,7 +185,7 @@ def streams(reports: list[Report]) -> list[Stream]:
     for r in reports:
         groups[r.stream_key][r.day] = r
     out = []
-    for (src, dom, _), days in sorted(groups.items()):
+    for (src, dom, _), days in sorted(groups.items(), key=lambda g: tuple(map(name_order, g[0]))):
         first = days[min(days)]
         out.append(Stream(src, first.dkim_domain, first.dkim_selector, days, dom))
     return out

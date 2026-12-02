@@ -45,8 +45,14 @@ aprf-reader --imap imap.gmail.com --user you@gmail.com --folder APRF
 
 In a terminal you get an overview: for each stream, each count's latest value,
 its daily range, and a trend line with a gap for each day with no report, then
-the changes worth a look. Piped, or written to a file with `--md PATH`,
-the output is Markdown with the full daily tables.
+the changes worth a look. A count the latest report does not carry is shown
+with the day it was last reported. Piped, or written to a file with `--md PATH`,
+the output is Markdown with the full daily tables. `--json` prints the summary
+as data; with `--md PATH` as well, the JSON is printed and the Markdown is
+still written to the file. `--json` and `--markdown` both print, so give one.
+Where standard output is not UTF-8, as when output is piped on Windows, a
+character it cannot hold is written as an escape such as `\u30e1`, and the
+terminal overview draws its marks in plain ASCII.
 
 Point it at report files (`.json`, `.json.gz`), saved report emails (`.eml`),
 mailbox exports (`.mbox`), `.zip` files of any of those, or folders of them. `-` reads one pasted report or report email from stdin. The easiest way to collect reports
@@ -82,7 +88,8 @@ of one step is left out as rounding. With one report, or no inbox, unwanted or
 negative count on two reports in a row, nothing was compared, and the reader
 says so rather than calling the stream steady.
 A change in the report's `version` field is called out, since the draft uses it
-to mark a change in what a category counts.
+to mark a change in what a category counts. A version that goes missing, or
+first appears, is noted as that and not as a change.
 
 ## What it does
 
@@ -132,7 +139,13 @@ the draft. On the web page, Copy for a draft review copies them as text.
 | `contact_info` or `extra_info` not text or a number (ignored) | 5.2.1 |
 | A placement key other than the four section 6 names, or an engagement key other than positive, neutral and negative | 6, 5.2.2 |
 | A name or subject that writes `/` or `*` some other way, as a file name must | 8 is silent |
+| A name or subject that stands in for the whole of a rolled-up domain | 8 is silent |
+| A segment with more than four parts | 4.3 |
 | The same day twice from one provider | 8.2 |
+
+The `sdi` value is a header field name, a comma and one separator, which
+section 4.3 says MUST be a printable ASCII character other than `;`, `=` and
+`,`. A value in that form is shown whole, hyphen separator included.
 
 Comcast's beta sends `sdi_used` as ` - N/A - Beta - Not in use` and a source
 of `Comcast/Xfinity`, so its reports carry the `sdi_used` warning, and a
@@ -140,13 +153,18 @@ correct file name for them cannot follow section 8 exactly. A file that
 repeats a report already read, such as the same report as `.json` and as
 `.eml`, is counted once and summed up in one line.
 
-What a rolled-up report writes for the selector (header `*`) or the domain
-(header `*.example.org`) in its name and subject is unsettled in -01. `!` and
-an empty field (two underscores in a row) have been proposed, so the reader
-accepts those and `*` there without a warning. Reports still match each other
-by their header fields, never by the name, so two spellings of the same report
-are treated as the same day. This gets revisited when -02 lands; the
-discussion is the [thread on the -01 I-D Action](https://mailarchive.ietf.org/arch/msg/mailmaint/qA9kIVnK5-9w1uvL48x6wleAUMk/).
+Section 8 of -01 ends with a note: "I'd like to suggest that if the discovery
+was based on a wildcard record that the <DKIM Selector> above be an "!", or we
+just omit it completely (and have two underscores in a row)." The condition is
+how the destination was discovered, which a report does not show, so the
+reader accepts `!` and an empty selector field in the name and subject of any
+report, whatever selector its header gives, without a warning. The note speaks
+of the selector only. For a rolled-up domain (header `*.example.org`) the
+draft proposes nothing: a name that writes `!`, nothing or `*` in place of
+the whole domain is still read, with a warning that says so, since the name
+then no longer says which domain the report is for. Reports still match each
+other by their header fields, never by the name, so two spellings of the same
+report are treated as the same day. This gets revisited when -02 lands.
 
 ## How it decides
 
@@ -160,7 +178,9 @@ discussion is the [thread on the -01 I-D Action](https://mailarchive.ietf.org/ar
 - **The same day from two providers:** both are kept, as separate streams.
 - **Names:** signing domains and selectors compare without case, and an
   international domain matches its `xn--` form, so `bücher.example` and
-  `xn--bcher-kva.example` are one stream. A stream is headed with the domain
+  `xn--bcher-kva.example` are one stream. `ß` and the Greek final sigma are
+  letters of their own, as in IDNA 2008 and in browsers, so `straße.example`
+  (`xn--strae-oqa.example`) and `strasse.example` are two streams. A stream is headed with the domain
   and selector as its first report writes them, and the `xn--` form follows in
   brackets when it differs; `--json` gives it as `domain_key`.
 - **The reporting window:** section 5.1 says a report MUST cover one UTC day,
@@ -170,7 +190,10 @@ discussion is the [thread on the -01 I-D Action](https://mailarchive.ietf.org/ar
   so the page and the command line keep the same copy of a repeated day.
 - **A count a report does not carry** (classification or engagement left out, or a body with no
   segments) is missing, not zero: the table leaves it blank, a body with no segments gets a
-  `no counts` row, and the trend, range and changes skip the day.
+  `no counts` row, and the trend, range and changes skip the day. The same goes for a day when
+  one segment leaves out a count it carries on other days: the table shows what each segment
+  sent, and the day's sum, which would count that segment as zero, is not compared with a
+  full one.
 - **A missing `source` or `version`:** the report is still read, with a
   warning that names the field; a missing `source` shows as `unknown`.
 - **Counts:** whole numbers only. `100.0` reads as 100; `"100"` and negative
@@ -178,11 +201,18 @@ discussion is the [thread on the -01 I-D Action](https://mailarchive.ietf.org/ar
 
 ## How the web page is built
 
-`web/src/aprf.js` is a JavaScript port of the Python reader.
+`web/src/aprf.js` is a JavaScript port of the Python reader. One limit is the
+page's own: a browser holds a file in memory, so one message of more than
+256 MB in a mailbox export, or a file too large for the browser to open at all,
+is skipped there with a reason that points to the command line, which reads a
+mailbox of any size one message at a time.
 `tests/test_web_parity.py` runs both on the same files (JSON, gzip, saved
 emails, forwarded emails, mailbox exports, duplicates and hostile text) and
 requires the same JSON, Markdown and HTML output, so the page and the command
-line cannot drift apart. `node web/build.js` inlines everything into one
+line cannot drift apart. The page's own tests are in `web/test/*.test.js`: run
+them with `node --test "web/test/*.test.js"`, or with `pytest`, which runs them
+too. They cover the reader as the page uses it and, through a small stand-in
+for the browser, what the page shows after a read. `node web/build.js` inlines everything into one
 `web/dist/index.html` whose Content Security Policy allows one destination, the
 usage notes to dns-audit.com (one when the page opens, one after each read), and it also works saved to disk. A merge to main that passes the
 tests deploys it to Cloudflare.

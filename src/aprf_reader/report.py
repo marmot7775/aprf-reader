@@ -9,8 +9,10 @@ from __future__ import annotations
 import json
 import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from decimal import Decimal
 
 DRAFT = "draft-ietf-mailmaint-aprf-01"
 
@@ -32,8 +34,11 @@ ONE_DAY = "not one UTC day from 00:00:00 to 23:59:59, which draft section 5.1 re
 # Placement names section 6 gives as examples; engagement names section 5.2.2 lists
 NAMED_CLASSIFICATION = ("inbox", "unwanted", "forwarded", "promotional")
 # sdi as published in DNS (section 4): a header field name, a comma, one separator character.
-# Section 4.1: the separator MUST NOT be any of ";=,". The field name may hold ";" itself.
-SDI_FORMAT = re.compile(r"[!-9;-~]+,[^\s;=,]")
+# Section 4.3: the separator MUST be a printable ASCII character and MUST NOT be any of ";=,".
+# The field name may hold ";" itself.
+SDI_FORMAT = re.compile(r"[!-9;-~]+,[!-+\--:<>-~]")
+# Section 4.3: "There MUST be a limit of four parts within the header."
+MAX_SEGMENT_PARTS = 4
 
 
 class ReportError(ValueError):
@@ -78,17 +83,39 @@ class Report:
         return (*self.stream_key, self.day)
 
 
+def name_order(name: str) -> bytes:
+    """A sort key that orders text one UTF-16 code unit at a time, as the web page compares
+    strings, so files, columns, warnings and streams come in the same order in both."""
+    return name.encode("utf-16-be", "surrogatepass")
+
+
+def _plain(name: str) -> bool:
+    """Only letters, digits, dots and hyphens (the page tests the same Unicode classes)."""
+    return all(c in ".-" or unicodedata.category(c)[0] in "LN" for c in name)
+
+
 def name_key(domain: str) -> str:
-    """DNS names compare without case, and bücher.example is xn--bcher-kva.example."""
+    """DNS names compare without case, and bücher.example is xn--bcher-kva.example.
+
+    The rule is spelled out here and in aprf.js nameKey, step for step, so the two cannot
+    differ: each character in lower case, NFKC, then every label that is not ASCII written as
+    xn-- and its Punycode (RFC 3492). That keeps ß and final sigma as letters of their own, as
+    IDNA 2008 and browsers (UTS 46, non-transitional) do, so straße.example is not
+    strasse.example. Python's idna codec is IDNA 2003 and folds them, and refuses an empty or
+    long label; a browser's URL parser reads some names as IPv4. Neither is used.
+    shortcut: this is not the whole of UTS 46 (no bidi or joiner checks); it only groups streams."""
     d = domain.lower()
-    # Only plain letters, digits, dots and hyphens; the web page converts the same set
-    # shortcut: Python uses IDNA 2003 and browsers UTS 46, which differ on a few letters such as ß
-    if d.isascii() or not all(c.isalnum() or c in ".-" for c in d):
+    if d.isascii() or not _plain(d):
         return d
-    try:
-        return d.encode("idna").decode("ascii")
-    except UnicodeError:
+    n = domain
+    # Twice, since NFKC can bring back a capital (a script H becomes H)
+    for _ in range(2):
+        # Character by character, so a capital sigma is a small sigma wherever it stands
+        n = unicodedata.normalize("NFKC", "".join(c.lower() for c in n))
+    if not _plain(n):
         return d
+    return ".".join(label if label.isascii() else "xn--" + label.encode("punycode").decode("ascii")
+                    for label in n.split("."))
 
 
 def _day(epoch: int) -> date:
@@ -108,12 +135,55 @@ def _int(v: object) -> int | None:
     return v if isinstance(v, int) else None
 
 
-def _shown(v: object) -> str:
-    """A value as it appears in a message, as JavaScript's JSON.stringify writes it: a number
-    too large to hold (Infinity once read) is null there, so it is null here too."""
-    if isinstance(v, float) and not math.isfinite(v):
+_INDEX = re.compile(r"0|[1-9][0-9]{0,9}")
+
+
+def _js_keys(d: dict) -> list:
+    """An object's keys in the order JavaScript lists them: whole numbers up to 2**32 - 2
+    first, lowest first, then the rest as written. The page checks counts in this order."""
+    index = lambda k: isinstance(k, str) and _INDEX.fullmatch(k) is not None and int(k) <= 2**32 - 2
+    return sorted((k for k in d if index(k)), key=int) + [k for k in d if not index(k)]
+
+
+def _js_number(v: int | float) -> str:
+    """A number as JavaScript prints it: every number is a double there, a whole one has no
+    point, and the exponent form starts at 1e21 and below 1e-6."""
+    try:
+        f = float(v)
+    except OverflowError:
         return "null"
-    return json.dumps(v, ensure_ascii=False, separators=(',', ':'))
+    if not math.isfinite(f):
+        return "null"
+    if f == 0:
+        return "0"
+    # repr gives the shortest digits that read back as the same double, as JavaScript does
+    sign, digits, exp = Decimal(repr(f)).as_tuple()
+    d = "".join(map(str, digits)).rstrip("0")
+    n = len(digits) + exp  # where the point goes, counted from the first digit
+    if len(d) <= n <= 21:
+        text = d + "0" * (n - len(d))
+    elif 0 < n <= 21:
+        text = d[:n] + "." + d[n:]
+    elif -6 < n <= 0:
+        text = "0." + "0" * -n + d
+    else:
+        text = d[0] + ("." + d[1:] if len(d) > 1 else "") + f"e{'+' if n > 0 else '-'}{abs(n - 1)}"
+    return "-" + text if sign else text
+
+
+def _shown(v: object) -> str:
+    """A value as it appears in a message, as JavaScript's JSON.stringify writes it, so both
+    readers print the same text: a number too large to hold is null, 100.0 is 100, an integer
+    past 2**53 is the nearest double, and an object lists its keys in JavaScript's order."""
+    if isinstance(v, bool) or v is None or isinstance(v, str):
+        return json.dumps(v, ensure_ascii=False)
+    if isinstance(v, int | float):
+        return _js_number(v)
+    if isinstance(v, list):
+        return "[" + ",".join(_shown(x) for x in v) + "]"
+    if isinstance(v, dict):
+        return "{" + ",".join(f"{json.dumps(k, ensure_ascii=False)}:{_shown(v[k])}" for k in _js_keys(v)) + "}"
+    return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
 
 
 def _counts(value: object, where: str, section: str) -> dict[str, int]:
@@ -122,7 +192,9 @@ def _counts(value: object, where: str, section: str) -> dict[str, int]:
     if not isinstance(value, dict):
         raise ReportError(f"{where} is not an object ({section})")
     out = {}
-    for name, n in value.items():
+    # In the page's order, so when two counts are bad both readers name the same one
+    for name in _js_keys(value):
+        n = value[name]
         k = _int(n)
         if k is None or k < 0 or k > MAX_COUNT:
             raise ReportError(f"{where}.{name} is not a count ({section}): {_shown(n)}")
@@ -205,7 +277,7 @@ def _report(obj: object) -> Report:
     try:
         _day(end)
     except (OverflowError, OSError, ValueError):
-        raise ReportError(f"header.report_end is out of range (section 5.2.1): {end}") from None
+        raise ReportError(f"header.report_end is out of range (section 5.2.1): {_shown(end)}") from None
     if start % DAY or end != start + DAY - 1:
         raise ReportError(ONE_DAY)
     body = obj.get("body", [])
@@ -213,6 +285,7 @@ def _report(obj: object) -> Report:
         raise ReportError("body is not a list of segments (section 5.2.2)")
     segments = tuple(_segment(s, i) for i, s in enumerate(body))
     source, version = _header_text(h, "source"), _header_text(h, "version")
+    sdi = _text(h.get("sdi_used")) or ""
     return Report(
         source=source or "unknown",
         dkim_domain=h["dkim_domain"],
@@ -220,14 +293,17 @@ def _report(obj: object) -> Report:
         report_start=start,
         report_end=end,
         version=version,
-        # Comcast's beta sends " - N/A - Beta - Not in use"
-        sdi_used=(_text(h.get("sdi_used")) or "").strip(" -"),
+        # Comcast's beta sends " - N/A - Beta - Not in use"; a well-formed value is kept whole,
+        # since its separator may be a hyphen
+        sdi_used=sdi if SDI_FORMAT.fullmatch(sdi) else sdi.strip(" -"),
         contact_info=_text(h.get("contact_info")) or "",
         extra_info=_text(h.get("extra_info")) or "",
         segments=segments,
         warnings=_warnings(h, segments) + tuple(
             ("segment is a string; section 5.2.2 says a list of strings. Read as a one-item list", f"body[{i}]")
-            for i, s in enumerate(body) if isinstance(s, dict) and isinstance(s.get("segment"), str)),
+            for i, s in enumerate(body) if isinstance(s, dict) and isinstance(s.get("segment"), str)) + tuple(
+            (f"segment has {len(s.path)} parts; section 4.3 allows four. Read as given", f"body[{i}]")
+            for i, s in enumerate(segments) if len(s.path) > MAX_SEGMENT_PARTS),
     )
 
 
@@ -246,7 +322,7 @@ def _warnings(h: dict, segments: tuple[Segment, ...]) -> tuple[tuple[str, str], 
     for name in ("contact_info", "extra_info"):
         if h.get(name) is not None and _text(h[name]) is None:
             out.append((f"header.{name} is not text or a number (section 5.2.1); ignored", ""))
-    keys = lambda attr: sorted({k for s in segments for k in getattr(s, attr)})
+    keys = lambda attr: sorted({k for s in segments for k in getattr(s, attr)}, key=name_order)
     for k in keys("classification"):
         if k not in NAMED_CLASSIFICATION:
             out.append((f"classification key {json.dumps(k, ensure_ascii=False)} is not one section 6 names "
@@ -302,6 +378,88 @@ def _no_lone_surrogates(text: str) -> str:
     return _ESCAPE.sub(lambda m: "\\ufffd" if m[1] else m[0], text)
 
 
+# One JSON token after any white space (RFC 8259): an opening bracket, a closing one, a comma
+# or colon, or a string, number or literal
+_TOKEN = re.compile(
+    r'[ \t\n\r]*(?:([\[{])|([\]}])|([,:])|("(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"'
+    r'|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null))')
+# Stands in the list for an item nested too deeply to parse
+_DEEP = object()
+
+
+def _deep_items(text: str) -> list[tuple[int, int, int]] | None:
+    """(index, start, end) of each item in a top-level list that is nested past MAX_DEPTH, found
+    without recursion, so a nesting depth json.loads gives up on is still read. An empty list
+    when the document is not a list; None when it is not valid JSON."""
+    stack: list[str] = []
+    want, pos, found = "value", 0, []
+    index, start, deepest = -1, 0, 0
+    while m := _TOKEN.match(text, pos):
+        opening, closing, mark, scalar = m.groups()
+        in_list = len(stack) == 1 and stack[0] == "["
+        if opening or scalar:
+            if want in ("key", "key or close"):
+                if not (scalar and scalar[0] == '"'):
+                    return None
+                want = ":"
+            elif want not in ("value", "value or close"):
+                return None
+            elif opening:
+                if in_list:
+                    index, start, deepest = index + 1, m.start(1), 0
+                stack.append(opening)
+                deepest = max(deepest, len(stack) - 1)
+                want = "value or close" if opening == "[" else "key or close"
+            else:
+                index += in_list
+                want = ", or close" if stack else "end"
+        elif closing:
+            if not stack or (stack[-1] == "[") != (closing == "]") or want not in (
+                    ", or close", "value or close" if closing == "]" else "key or close"):
+                return None
+            stack.pop()
+            if len(stack) == 1 and stack[0] == "[" and deepest > MAX_DEPTH:
+                found.append((index, start, m.end()))
+            want = ", or close" if stack else "end"
+        elif mark == ",":
+            if want != ", or close" or not stack:
+                return None
+            want = "value" if stack[-1] == "[" else "key"
+        else:
+            if want != ":":
+                return None
+            want = "value"
+        pos = m.end()
+    if want != "end" or text[pos:].strip(" \t\n\r"):
+        return None
+    return found if text.lstrip(" \t\n\r")[:1] == "[" else []
+
+
+def _loads(text: str) -> object:
+    return json.loads(text, parse_constant=_no_constant, parse_int=_number)
+
+
+def _loads_deep(text: str) -> object:
+    """A document json.loads ran out of stack on. In a list, each item nested too deeply is
+    replaced by _DEEP and the rest is parsed, as the web page reads the same file."""
+    deep = _deep_items(text)
+    if deep is None:
+        raise ReportError("not valid JSON, which section 5 requires: nested too deeply to say where")
+    if not deep:
+        raise ReportError(TOO_DEEP)
+    parts, at = [], 0
+    for _, start, end in deep:
+        parts += [text[at:start], "null"]
+        at = end
+    try:
+        doc = _loads("".join(parts) + text[at:])
+    except RecursionError:
+        raise ReportError(TOO_DEEP) from None
+    for i, _, _ in deep:
+        doc[i] = _DEEP
+    return doc
+
+
 def parse_items(data: bytes) -> list[Report | ReportError]:
     """Each report in a document, or the reason it cannot be read, so one bad
     report does not cost the rest of the file."""
@@ -309,18 +467,21 @@ def parse_items(data: bytes) -> list[Report | ReportError]:
         # RFC 8259 section 8.1: UTF-8 only. json.loads on bytes would also take UTF-16 and UTF-32,
         # which the web page refuses; a leading byte order mark is allowed, as the browser allows it
         text = _no_lone_surrogates(data.decode("utf-8-sig"))
-        doc = json.loads(text, parse_constant=_no_constant, parse_int=_number)
+        try:
+            doc = _loads(text)
+        except RecursionError:
+            doc = _DEEP
     # ValueError is a backstop: JSONDecodeError and UnicodeDecodeError are both ValueErrors
     except ValueError as e:
         raise ReportError(f"not valid JSON, which section 5 requires: {e}") from None
-    except RecursionError:
-        raise ReportError(TOO_DEEP) from None
+    if doc is _DEEP:
+        doc = _loads_deep(text)
     items = doc if isinstance(doc, list) else [doc]
     if not items:
         raise ReportError("empty list")
     out: list[Report | ReportError] = []
     for o in items:
-        if _too_deep(o):
+        if o is _DEEP or _too_deep(o):
             out.append(ReportError(TOO_DEEP))
             continue
         try:
