@@ -13,8 +13,9 @@
   const usesSdi = (v) => !NO_SDI.includes(v.split(' ')[0].replace(/[;,.]+$/, '').toUpperCase());
   // JavaScript numbers are exact only up to here
   const MAX_COUNT = Number.MAX_SAFE_INTEGER;
-  // Counts where a jump up is bad news, or a drop is
-  const CHANGES = { unwanted: 'rise', negative: 'rise', inbox: 'fall' };
+  // Counts where a jump up is bad news, or a drop is. No prototype, so a count named
+  // constructor or toString is not found here as if it were one of these.
+  const CHANGES = Object.assign(Object.create(null), { unwanted: 'rise', negative: 'rise', inbox: 'fall' });
   // A move must be at least two of the stream's steps, and never needs to be more than 200:
   // Comcast counts in steps of 100. Section 6 leaves bucketing and bucket size to each provider.
   const MIN_MOVE = 200;
