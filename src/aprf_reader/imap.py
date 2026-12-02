@@ -81,8 +81,9 @@ def criteria(since: date | None = None, every: bool = False) -> list[str]:
 
 
 def _messages(m, host: str, folder: str, since: date | None, every: bool) -> Iterator[tuple[str, bytes | None]]:
-    (ids,) = _check(*m.uid("SEARCH", *criteria(since, every)), "search")
-    uids = (ids or b"").split()
+    # A server may answer in several SEARCH lines (RFC 3501 7.2.5); imaplib hands back each one
+    found = _check(*m.uid("SEARCH", *criteria(since, every)), "search")
+    uids = b" ".join(d for d in found if isinstance(d, bytes)).split()
     if len(uids) > MAX_MESSAGES:
         raise ImapError(f"{len(uids):,} messages match, more than {MAX_MESSAGES:,}; "
                         "pick the folder the reports are filed in, or use --since")
