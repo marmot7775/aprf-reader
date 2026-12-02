@@ -82,6 +82,12 @@ class Report:
         return (*self.stream_key, self.day)
 
 
+def name_order(name: str) -> bytes:
+    """A sort key that orders text one UTF-16 code unit at a time, as the web page compares
+    strings, so files, columns, warnings and streams come in the same order in both."""
+    return name.encode("utf-16-be", "surrogatepass")
+
+
 def name_key(domain: str) -> str:
     """DNS names compare without case, and bücher.example is xn--bcher-kva.example."""
     d = domain.lower()
@@ -299,7 +305,7 @@ def _warnings(h: dict, segments: tuple[Segment, ...]) -> tuple[tuple[str, str], 
     for name in ("contact_info", "extra_info"):
         if h.get(name) is not None and _text(h[name]) is None:
             out.append((f"header.{name} is not text or a number (section 5.2.1); ignored", ""))
-    keys = lambda attr: sorted({k for s in segments for k in getattr(s, attr)})
+    keys = lambda attr: sorted({k for s in segments for k in getattr(s, attr)}, key=name_order)
     for k in keys("classification"):
         if k not in NAMED_CLASSIFICATION:
             out.append((f"classification key {json.dumps(k, ensure_ascii=False)} is not one section 6 names "

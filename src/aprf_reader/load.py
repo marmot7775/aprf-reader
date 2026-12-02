@@ -16,7 +16,7 @@ from email.message import Message
 from email.parser import BytesParser
 from pathlib import Path
 
-from .report import Report, ReportError, parse_items
+from .report import Report, ReportError, name_order, parse_items
 
 SUFFIXES = (".json", ".json.gz", ".eml", ".mbox", ".zip")
 # A zip of a year of daily reports for a few selectors is a few thousand files
@@ -48,15 +48,9 @@ DUPLICATE_DAY = ("the same day came twice from one provider; the later copy repl
                  "as section 8.2 says. Later means read later: arrival order in a mailbox, name order for files")
 
 
-def name_order(name: str) -> bytes:
-    """The order files are read in: by full path, one UTF-16 code unit at a time, as the web
-    page compares strings, so the same files give the same numbers in both."""
-    return name.encode("utf-16-be", "surrogatepass")
-
-
 def _files(paths: Iterable[Path]) -> list[Path]:
     """Every file named or found in a folder, in one global name order (README: files are read
-    in name order), however the paths were given."""
+    in name order), however the paths were given. name_order compares as the web page does."""
     found = []
     for p in paths:
         if p.is_dir():
@@ -134,7 +128,7 @@ def _zip(path: Path, out: Loaded) -> Iterator[tuple[str, bytes]]:
     with z:
         # __MACOSX holds Finder metadata copies named like the real files
         members = sorted((i for i in z.infolist() if not i.is_dir() and not i.filename.startswith("__MACOSX/")
-                          and i.filename.lower().endswith(SUFFIXES)), key=lambda i: i.filename)
+                          and i.filename.lower().endswith(SUFFIXES)), key=lambda i: name_order(i.filename))
         if len(members) > MAX_ZIP_ENTRIES:
             raise ReportError(f"more than {MAX_ZIP_ENTRIES:,} report files in one zip")
         for i in members:

@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from functools import cached_property
 from math import gcd
 
-from .report import ENGAGEMENT_NAMES, PLACEMENT_NAMES, Report, uses_sdi
+from .report import ENGAGEMENT_NAMES, PLACEMENT_NAMES, Report, name_order, uses_sdi
 
 
 # Counts where a jump up is bad news, or a drop is
@@ -63,7 +63,7 @@ class Stream:
 
     def _names(self, attr: str, order: tuple[str, ...]) -> list[str]:
         seen = {k for r in self.by_day.values() for s in r.segments for k in getattr(s, attr)}
-        return [k for k in order if k in seen] + sorted(seen - set(order))
+        return [k for k in order if k in seen] + sorted(seen - set(order), key=name_order)
 
     @cached_property
     def columns(self) -> list[tuple[str, str]]:
@@ -160,8 +160,8 @@ class Stream:
                            "the provider may have changed what a category counts.")
             prev = r.version
         # "TBD" is the draft samples' placeholder
-        out += [f"Provider note: {t}" for t in sorted({r.extra_info for r in self.by_day.values()} - {"", "TBD"})]
-        sdi = sorted({r.sdi_used for r in self.by_day.values() if uses_sdi(r.sdi_used)})
+        out += [f"Provider note: {t}" for t in sorted({r.extra_info for r in self.by_day.values()} - {"", "TBD"}, key=name_order)]
+        sdi = sorted({r.sdi_used for r in self.by_day.values() if uses_sdi(r.sdi_used)}, key=name_order)
         if sdi:
             out.append("SDI used: " + ", ".join(sdi))
         return out
@@ -172,7 +172,7 @@ def streams(reports: list[Report]) -> list[Stream]:
     for r in reports:
         groups[r.stream_key][r.day] = r
     out = []
-    for (src, dom, _), days in sorted(groups.items()):
+    for (src, dom, _), days in sorted(groups.items(), key=lambda g: tuple(map(name_order, g[0]))):
         first = days[min(days)]
         out.append(Stream(src, first.dkim_domain, first.dkim_selector, days, dom))
     return out
