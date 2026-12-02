@@ -55,8 +55,9 @@
   // Placement names section 6 gives as examples; engagement names section 5.2.2 lists
   const NAMED_CLASSIFICATION = ['inbox', 'unwanted', 'forwarded', 'promotional'];
   // sdi as published in DNS (section 4): a header field name, a comma, one separator character.
-  // Section 4.1: the separator MUST NOT be any of ";=,". The field name may hold ";" itself.
-  const SDI_FORMAT = /^[!-9;-~]+,[^\s;=,]$/;
+  // Section 4.3: the separator MUST be a printable ASCII character and MUST NOT be any of ";=,".
+  // The field name may hold ";" itself.
+  const SDI_FORMAT = /^[!-9;-~]+,[!-+\--:<>-~]$/;
   const ONE_DAY = 'not one UTC day from 00:00:00 to 23:59:59, which draft section 5.1 requires';
 
   // ---- report.py ----
@@ -138,6 +139,7 @@
     const segments = body.map(segment);
     const source = headerText(h, 'source');
     const version = headerText(h, 'version');
+    const sdi = text(h.sdi_used) || '';
     return {
       source: source || 'unknown',
       dkim_domain: h.dkim_domain,
@@ -146,8 +148,9 @@
       report_start: h.report_start + 0,
       report_end: h.report_end + 0,
       version,
-      // Comcast's beta sends " - N/A - Beta - Not in use"
-      sdi_used: (text(h.sdi_used) || '').replace(/^[ -]+|[ -]+$/g, ''),
+      // Comcast's beta sends " - N/A - Beta - Not in use"; a well-formed value is kept whole,
+      // since its separator may be a hyphen
+      sdi_used: SDI_FORMAT.test(sdi) ? sdi : sdi.replace(/^[ -]+|[ -]+$/g, ''),
       contact_info: text(h.contact_info) || '',
       extra_info: text(h.extra_info) || '',
       segments,

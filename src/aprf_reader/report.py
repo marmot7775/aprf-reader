@@ -32,8 +32,9 @@ ONE_DAY = "not one UTC day from 00:00:00 to 23:59:59, which draft section 5.1 re
 # Placement names section 6 gives as examples; engagement names section 5.2.2 lists
 NAMED_CLASSIFICATION = ("inbox", "unwanted", "forwarded", "promotional")
 # sdi as published in DNS (section 4): a header field name, a comma, one separator character.
-# Section 4.1: the separator MUST NOT be any of ";=,". The field name may hold ";" itself.
-SDI_FORMAT = re.compile(r"[!-9;-~]+,[^\s;=,]")
+# Section 4.3: the separator MUST be a printable ASCII character and MUST NOT be any of ";=,".
+# The field name may hold ";" itself.
+SDI_FORMAT = re.compile(r"[!-9;-~]+,[!-+\--:<>-~]")
 
 
 class ReportError(ValueError):
@@ -213,6 +214,7 @@ def _report(obj: object) -> Report:
         raise ReportError("body is not a list of segments (section 5.2.2)")
     segments = tuple(_segment(s, i) for i, s in enumerate(body))
     source, version = _header_text(h, "source"), _header_text(h, "version")
+    sdi = _text(h.get("sdi_used")) or ""
     return Report(
         source=source or "unknown",
         dkim_domain=h["dkim_domain"],
@@ -220,8 +222,9 @@ def _report(obj: object) -> Report:
         report_start=start,
         report_end=end,
         version=version,
-        # Comcast's beta sends " - N/A - Beta - Not in use"
-        sdi_used=(_text(h.get("sdi_used")) or "").strip(" -"),
+        # Comcast's beta sends " - N/A - Beta - Not in use"; a well-formed value is kept whole,
+        # since its separator may be a hyphen
+        sdi_used=sdi if SDI_FORMAT.fullmatch(sdi) else sdi.strip(" -"),
         contact_info=_text(h.get("contact_info")) or "",
         extra_info=_text(h.get("extra_info")) or "",
         segments=segments,

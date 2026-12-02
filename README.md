@@ -139,6 +139,10 @@ the draft. On the web page, Copy for a draft review copies them as text.
 | A name or subject that writes `/` or `*` some other way, as a file name must | 8 is silent |
 | The same day twice from one provider | 8.2 |
 
+The `sdi` value is a header field name, a comma and one separator, which
+section 4.3 says MUST be a printable ASCII character other than `;`, `=` and
+`,`. A value in that form is shown whole, hyphen separator included.
+
 Comcast's beta sends `sdi_used` as ` - N/A - Beta - Not in use` and a source
 of `Comcast/Xfinity`, so its reports carry the `sdi_used` warning, and a
 correct file name for them cannot follow section 8 exactly. A file that
