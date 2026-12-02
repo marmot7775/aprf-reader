@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from aprf_reader.load import load
-from aprf_reader.render import to_terminal
+from aprf_reader.render import to_markdown, to_terminal
 from aprf_reader.summary import NOTHING_COMPARED, streams
 from test_web_parity import same
 
@@ -62,3 +62,48 @@ def test_version_notes(tmp_path, versions, notes):
         r["header"]["version"] = v
     (s,) = streams(read(tmp_path, reports).reports)
     assert s.notes == notes
+
+
+# ---- a segment that leaves a count out is missing, not zero ----
+
+def seg(name: str, inbox: int | None = 1000, **engagement) -> dict:
+    out = {"segment": [name], "engagement": engagement or {"negative": 0}}
+    if inbox is not None:
+        out["classification"] = {"inbox": inbox, "unwanted": 0}
+    return out
+
+
+def test_a_segment_that_leaves_a_count_out_is_not_summed_as_zero(tmp_path):
+    loaded = read(tmp_path, [rep(0, [seg("A"), seg("B"), seg("C")]),
+                             rep(1, [seg("A"), seg("B", None), seg("C", None)])])
+    (s,) = streams(loaded.reports)
+    assert s.changes == []
+    # Day two carries inbox for one segment of three, so it has no comparable sum
+    assert s.trend(0) == [(0, 3000)]
+    # negative is carried by every segment on both days, so something was compared
+    assert s.not_compared is None
+    # The table still shows what each segment sent
+    assert "| 2026-10-02 | A | 1,000 | 0 | 0 |" in to_markdown(loaded)
+    assert "| 2026-10-02 | B |  |  | 0 |" in to_markdown(loaded)
+
+
+def test_a_partial_day_is_not_compared_with_the_day_after_either(tmp_path):
+    loaded = read(tmp_path, [rep(0, [seg("A"), seg("B", None)]), rep(1, [seg("A"), seg("B")]),
+                             rep(2, [seg("A", 100), seg("B", 100)])])
+    (s,) = streams(loaded.reports)
+    assert s.trend(0) == [(1, 2000), (2, 200)]
+    assert s.changes == ["inbox fell from 2,000 on 2026-10-02 to 200 on 2026-10-03."]
+
+
+def test_a_segment_that_never_carries_a_count_does_not_hide_it(tmp_path):
+    # B reports engagement only, every day; the inbox sum is A's on both days and comparable
+    loaded = read(tmp_path, [rep(0, [seg("A", 1000), seg("B", None)]), rep(1, [seg("A", 400), seg("B", None)])])
+    (s,) = streams(loaded.reports)
+    assert s.trend(0) == [(0, 1000), (1, 400)]
+    assert s.changes == ["inbox fell from 1,000 on 2026-10-01 to 400 on 2026-10-02."]
+
+
+def test_a_segment_absent_from_a_day_does_not_hide_the_day(tmp_path):
+    loaded = read(tmp_path, [rep(0, [seg("A"), seg("B")]), rep(1, [seg("A")])])
+    (s,) = streams(loaded.reports)
+    assert s.trend(0) == [(0, 2000), (1, 1000)]

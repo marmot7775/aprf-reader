@@ -91,12 +91,17 @@ class Stream:
 
     def _series(self, col: int) -> list[tuple[int, int | None]]:
         """(day offset from first, sum across segments) for each report day; None for a
-        day whose segments do not carry this count, which is missing, not zero."""
+        day whose segments do not carry this count, which is missing, not zero. So is a day
+        when a segment leaves out a count it carries on another day: the sum of the rest is
+        not the day's count. A segment that never carries the count, or is not in the day's
+        report at all, does not make the day missing."""
         a, k = self.columns[col]
+        carriers = {s.path for r in self.by_day.values() for s in r.segments if k in getattr(s, a)}
         out = []
         for d, r in sorted(self.by_day.items()):
             have = [getattr(s, a)[k] for s in r.segments if k in getattr(s, a)]
-            out.append(((d - self.first).days, sum(have) if have else None))
+            partial = any(k not in getattr(s, a) and s.path in carriers for s in r.segments)
+            out.append(((d - self.first).days, sum(have) if have and not partial else None))
         return out
 
     def trend(self, col: int) -> list[tuple[int, int]]:

@@ -763,16 +763,27 @@
     }
 
     // [day offset from first, sum across segments] for each report day; null for a day whose
-    // segments do not carry the count, which is missing, not zero
+    // segments do not carry the count, which is missing, not zero. So is a day when a segment
+    // leaves out a count it carries on another day: the sum of the rest is not the day's count.
+    // A segment that never carries the count, or is not in the day's report, does not do that.
+    const seriesOf = [];
     const series = (col) => {
+      if (seriesOf[col]) return seriesOf[col];
       const [a, k] = s.columns[col];
-      return days.map((d) => {
-        const have = byDay.get(d).segments.filter((seg) => Object.hasOwn(seg[a], k)).map((seg) => seg[a][k]);
-        return [between(s.first, d), have.length ? have.reduce((t, v) => t + v, 0) : null];
-      });
+      const has = (seg) => Object.hasOwn(seg[a], k);
+      const carriers = new Set();
+      for (const r of byDay.values()) for (const seg of r.segments) if (has(seg)) carriers.add(JSON.stringify(seg.path));
+      return (seriesOf[col] = days.map((d) => {
+        const segs = byDay.get(d).segments;
+        const have = segs.filter(has).map((seg) => seg[a][k]);
+        const partial = segs.some((seg) => !has(seg) && carriers.has(JSON.stringify(seg.path)));
+        return [between(s.first, d), have.length && !partial ? have.reduce((t, v) => t + v, 0) : null];
+      }));
     };
     // The series without its missing days; a skipped day leaves a gap in the line
     s.trend = (col) => series(col).filter((p) => p[1] !== null);
+    // The whole series, missing days as null, for a view that tells "no count" from "no report"
+    s.series = series;
 
     // The step every count is a multiple of: 100 for Comcast's buckets, 1 for exact counts, 0
     // when every count is zero. A move of one step is rounding, so a change is two, up to 200.

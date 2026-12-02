@@ -41,3 +41,27 @@ test('a version that appears or goes missing is not called a version change', as
     assert.deepEqual(doc.streams[0].notes, notes, JSON.stringify(versions));
   }
 });
+
+// Section 5.2.2 lets a generator leave classification or engagement out of a segment
+const seg = (name, inbox) => Object.assign({ segment: [name], engagement: { negative: 0 } }, inbox === null ? {} : { classification: { inbox, unwanted: 0 } });
+
+test('a segment that leaves a count out is not summed as zero', async () => {
+  const loaded = await load(file('r.json', [
+    rep(0, [seg('A', 1000), seg('B', 1000), seg('C', 1000)]),
+    rep(1, [seg('A', 1000), seg('B', null), seg('C', null)])]));
+  const [s] = APRF.streams(loaded.reports);
+  assert.deepEqual(s.changes, []);
+  // Day two carries inbox for one segment of three, so it has no comparable sum
+  assert.deepEqual(s.trend(0), [[0, 3000]]);
+  assert.equal(s.notCompared, null);
+});
+
+test('a segment that never carries a count, or is absent that day, does not hide the day', async () => {
+  let loaded = await load(file('r.json', [rep(0, [seg('A', 1000), seg('B', null)]), rep(1, [seg('A', 400), seg('B', null)])]));
+  let [s] = APRF.streams(loaded.reports);
+  assert.deepEqual(s.trend(0), [[0, 1000], [1, 400]]);
+  assert.deepEqual(s.changes, ['inbox fell from 1,000 on 2026-10-01 to 400 on 2026-10-02.']);
+  loaded = await load(file('r.json', [rep(0, [seg('A', 1000), seg('B', 1000)]), rep(1, [seg('A', 1000)])]));
+  [s] = APRF.streams(loaded.reports);
+  assert.deepEqual(s.trend(0), [[0, 2000], [1, 1000]]);
+});

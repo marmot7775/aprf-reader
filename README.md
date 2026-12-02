@@ -183,7 +183,10 @@ discussion is the [thread on the -01 I-D Action](https://mailarchive.ietf.org/ar
   so the page and the command line keep the same copy of a repeated day.
 - **A count a report does not carry** (classification or engagement left out, or a body with no
   segments) is missing, not zero: the table leaves it blank, a body with no segments gets a
-  `no counts` row, and the trend, range and changes skip the day.
+  `no counts` row, and the trend, range and changes skip the day. The same goes for a day when
+  one segment leaves out a count it carries on other days: the table shows what each segment
+  sent, and the day's sum, which would count that segment as zero, is not compared with a
+  full one.
 - **A missing `source` or `version`:** the report is still read, with a
   warning that names the field; a missing `source` shows as `unknown`.
 - **Counts:** whole numbers only. `100.0` reads as 100; `"100"` and negative
