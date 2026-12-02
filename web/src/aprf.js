@@ -693,6 +693,7 @@
       return b.subarray(nl < 0 || nl >= end ? end : nl + 1, end);
     });
   }
+  const NO_MESSAGES = 'no messages found; a mailbox export starts each message with a From line';
   // One message is read as a string, so it has to fit in one with room to spare
   const MAX_MESSAGE = 256 * 1024 * 1024;
   const MESSAGE_TOO_LARGE = 'larger than 256 MB, more than the page reads in one message; the command line reads it';
@@ -857,6 +858,13 @@
           // An mbox can be large, so only its attachments are size-checked
           let without = 0;
           const msgs = mboxMessages(bytes);
+          if (!msgs.length) {
+            // No line starts "From ": often one saved email named .mbox, which is read as that email
+            const found = bytes.length > MAX_BYTES ? [] : await attachments(latin1(bytes), name);
+            if (!found.length) out.skipped.push([name, NO_MESSAGES]);
+            for (const [w, d, m] of found) add(w, d, m, await sha256(d));
+            continue;
+          }
           for (let i = 0; i < msgs.length; i++) {
             const label = name + ' message ' + (i + 1);
             if (msgs[i].length > MAX_MESSAGE) {
@@ -1175,6 +1183,7 @@ tr.gap td{background:var(--gap);color:var(--muted)}tr.trend td{border-bottom:2px
     [/could not be unpacked/, 'unpack_failed'],
     [/does not unpack/, 'unpack_failed'],
     [/with no report attached$/, 'no_report_attached'],
+    [/^no messages found/, 'no_report_attached'],
     [/report files in one zip$/, 'zip_too_many'],
   ];
   // Anything unmatched is 'parse_failed': a parse failure, which is the one skip

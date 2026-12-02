@@ -161,13 +161,16 @@ def _zip(path: Path, out: Loaded) -> Iterator[tuple[str, bytes]]:
                 yield label, data
 
 
+NO_MESSAGES = "no messages found; a mailbox export starts each message with a From line"
+
+
 def _mbox(path: Path, out: Loaded) -> Iterator[tuple[str, bytes, Mail | None]]:
     """Yield reports from a mailbox export; one skip line for all mail with none attached."""
     box = mailbox.mbox(path, factory=lambda f: BytesParser(policy=policy.default).parse(f), create=False)
-    without = 0
+    without = count = 0
     try:
-        for i, msg in enumerate(box, 1):
-            label = f"{path} message {i}"
+        for count, msg in enumerate(box, 1):
+            label = f"{path} message {count}"
             try:
                 found = list(_attachments(msg, label))
             # OSError covers gzip.BadGzipFile; one bad message must not end the mailbox
@@ -178,6 +181,14 @@ def _mbox(path: Path, out: Loaded) -> Iterator[tuple[str, bytes, Mail | None]]:
             yield from found
     finally:
         box.close()
+    if not count:
+        # No line starts "From ": often one saved email named .mbox, which is read as that email
+        found = []
+        if path.stat().st_size <= MAX_BYTES:
+            found = list(_attachments(BytesParser(policy=policy.default).parsebytes(path.read_bytes()), str(path)))
+        if not found:
+            out.skipped.append((str(path), NO_MESSAGES))
+        yield from found
     if without:
         out.skipped.append((str(path), f"{without} message{'s' if without != 1 else ''} with no report attached"))
 

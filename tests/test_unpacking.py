@@ -131,3 +131,27 @@ def test_mailbox_with_crlf_lines_and_a_bare_carriage_return(tmp_path):
         + b"From b@example.net Fri Oct  2 00:00:00 2026\n" + two + b"\n"
     loaded = read([put(tmp_path, "crlf.mbox", data)])
     assert len(loaded.reports) == 2 and loaded.skipped == []
+
+
+NO_MESSAGES = "no messages found; a mailbox export starts each message with a From line"
+
+
+@pytest.mark.parametrize("data", [b"this is not a mailbox\n", b"", RAW])
+def test_a_mailbox_with_no_messages_gets_a_line(tmp_path, data):
+    box = put(tmp_path, "x.mbox", data)
+    good = put(tmp_path, "a.json", json.dumps(report(4)).encode())
+    loaded = read([box, good])
+    assert len(loaded.reports) == 1 and loaded.skipped == [(str(box), NO_MESSAGES)]
+    assert read([box]).skipped == [(str(box), NO_MESSAGES)]
+
+
+def test_one_saved_email_named_mbox_is_read_as_that_email(tmp_path):
+    box = put(tmp_path, "saved.mbox", email(RAW, "json", "r.json").as_bytes())
+    loaded = read([box])
+    assert len(loaded.reports) == 1 and loaded.skipped == []
+    assert loaded.warnings[0][2] == f"{box} (r.json)"
+
+
+def test_one_saved_email_named_mbox_with_a_damaged_attachment_is_skipped_with_its_reason(tmp_path):
+    box = put(tmp_path, "saved.mbox", email(gzip.compress(RAW)[:-6], "gzip", "r.json.gz").as_bytes())
+    assert read([box]).skipped == [(str(box), BAD_GZIP)]

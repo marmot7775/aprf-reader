@@ -98,3 +98,21 @@ test('a file the browser could not hand over is skipped, and the other files are
   assert.deepEqual(loaded.skipped.map(([, r]) => APRF.skipCode(r)), ['too_large']);
   assert.equal(APRF.skipCode('larger than 256 MB, more than the page reads in one message; the command line reads it'), 'too_large');
 });
+
+const NO_MESSAGES = 'no messages found; a mailbox export starts each message with a From line';
+
+test('a file named .mbox that holds no mailbox gets a line saying so', async () => {
+  const { APRF } = require('./helpers.js');
+  for (const text of ['this is not a mailbox\n', '', JSON.stringify(rep(0))]) {
+    const doc = await read(file('x.mbox', text), file('a.json', rep(4)));
+    assert.equal(doc.reports, 1);
+    assert.deepEqual(doc.skipped, [{ where: 'x.mbox', reason: NO_MESSAGES }]);
+  }
+  assert.equal(APRF.skipCode(NO_MESSAGES), 'no_report_attached');
+});
+
+test('one saved email named .mbox is read as that email', async () => {
+  const doc = await read(file('saved.mbox', eml(rep(0), 'APRF: 20261001_example.com_s1_P', '20261001_example.com_s1_P.json')));
+  assert.equal(doc.reports, 1);
+  assert.deepEqual(doc.skipped, []);
+});
