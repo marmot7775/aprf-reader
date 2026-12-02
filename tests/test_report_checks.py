@@ -11,6 +11,7 @@ import pytest
 
 from aprf_reader.load import load
 from aprf_reader.render import to_markdown
+from aprf_reader.report import ReportError, parse_items
 from aprf_reader.summary import streams, to_dict
 from test_web_parity import _engine, same, web
 
@@ -153,3 +154,54 @@ def test_generated_refused_values_read_the_same(tmp_path):
     loaded = load([p])
     assert len(loaded.skipped) > 200 and len(loaded.reports) > 20
     assert _engine(json.loads(web("--json", [p]))) == _engine(to_dict(loaded))
+
+
+# ---- one deeply nested value does not cost the rest of the file ----
+
+@pytest.mark.parametrize("depth", [33, 900, 1100, 50_000])
+def test_deep_item_is_refused_and_the_rest_read(tmp_path, depth):
+    deep = "[" * depth + "]" * depth
+    text = "[" + json.dumps(rep(0)) + ", " + deep + ', {"a": ' + deep + "}, " + json.dumps(rep(1)) + "]"
+    p = put(tmp_path / "a.json", text)
+    loaded = load([p])
+    assert [r.day.day for r in loaded.reports] == [1, 2]
+    assert loaded.skipped == [(f"{p} report 2", "JSON nested too deeply"), (f"{p} report 3", "JSON nested too deeply")]
+    check([p])
+
+
+def test_deep_item_at_the_limit_is_read(tmp_path):
+    # 32 levels inside a report is the most that is read; the header is level 2
+    ok = rep(0, extra_info=None)
+    text = json.dumps([ok]).replace('"extra_info": null', '"x": ' + "[" * 30 + "]" * 30)
+    over = text.replace("[" * 30 + "]" * 30, "[" * 31 + "]" * 31)
+    p, q = put(tmp_path / "ok.json", text), put(tmp_path / "over.json", over)
+    loaded = load([p, q])
+    assert len(loaded.reports) == 1 and loaded.skipped == [(str(q), "JSON nested too deeply")]
+    check([p, q])
+
+
+@pytest.mark.parametrize("text,reason", [
+    # One document, not a list: nothing else in the file to read
+    ("[" * 0 + '{"header": ' + "[" * 5000 + "]" * 5000 + "}", "JSON nested too deeply"),
+    # Not JSON at all, whatever its depth: the file is refused, as the page refuses it
+    ("[" + json.dumps(rep(0)) + ", " + "[" * 5000 + "]" * 4999 + "]", "not valid JSON, which section 5 requires"),
+    ("[" + json.dumps(rep(0)) + ", " + "[" * 5000 + "oops" + "]" * 5000 + "]", "not valid JSON, which section 5 requires"),
+    ("[" + json.dumps(rep(0)) + ", " + "[" * 5000 + "]" * 5000 + ",]", "not valid JSON, which section 5 requires"),
+    ("[" + json.dumps(rep(0)) + ", " + "{" * 5000 + "}" * 5000 + "]", "not valid JSON, which section 5 requires"),
+    ("[" + json.dumps(rep(0)) + ", " + "[" * 5000 + "]" * 5000 + '] "more"', "not valid JSON, which section 5 requires"),
+])
+def test_deep_file_that_cannot_be_split_is_refused_whole(tmp_path, text, reason):
+    p = put(tmp_path / "a.json", text)
+    loaded = load([p])
+    assert not loaded.reports and [(w, r.split(":")[0]) for w, r in loaded.skipped] == [(str(p), reason)]
+    check([p])
+
+
+def test_deep_items_keep_their_place_among_other_values():
+    deep = "[" * 3000 + "]" * 3000
+    text = ' [ 1, "a ] [ \\" {", ' + deep + ", [], {}, " + json.dumps(rep(0)) + ', {"k": [' + deep + "]}, null ]\n"
+    items = parse_items(text.encode())
+    assert [str(i) if isinstance(i, ReportError) else i.day.day for i in items] == [
+        "no header object (section 5.2.1)", "no header object (section 5.2.1)", "JSON nested too deeply",
+        "no header object (section 5.2.1)", "no header object (section 5.2.1)", 1, "JSON nested too deeply",
+        "no header object (section 5.2.1)"]

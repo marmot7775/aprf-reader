@@ -48,3 +48,13 @@ test('a refused value is printed as JSON.stringify writes it', async () => {
   // Keys that are whole numbers are met first, so 5 is named before x
   assert.equal(await skip({}, { x: -1, 5: 'bad' }), 'body[0].classification.5 is not a count (section 6): "bad"');
 });
+
+test('one deeply nested value in a list costs that item only', async () => {
+  for (const depth of [33, 1100, 50000]) {
+    const deep = '['.repeat(depth) + ']'.repeat(depth);
+    const text = '[' + JSON.stringify(rep(0)) + ', ' + deep + ', ' + JSON.stringify(rep(1)) + ']';
+    const doc = await read(file('a.json', text));
+    assert.equal(doc.reports, 2, 'depth ' + depth);
+    assert.deepEqual(doc.skipped, [{ where: 'a.json report 2', reason: 'JSON nested too deeply' }]);
+  }
+});

@@ -355,6 +355,88 @@ def _no_lone_surrogates(text: str) -> str:
     return _ESCAPE.sub(lambda m: "\\ufffd" if m[1] else m[0], text)
 
 
+# One JSON token after any white space (RFC 8259): an opening bracket, a closing one, a comma
+# or colon, or a string, number or literal
+_TOKEN = re.compile(
+    r'[ \t\n\r]*(?:([\[{])|([\]}])|([,:])|("(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"'
+    r'|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null))')
+# Stands in the list for an item nested too deeply to parse
+_DEEP = object()
+
+
+def _deep_items(text: str) -> list[tuple[int, int, int]] | None:
+    """(index, start, end) of each item in a top-level list that is nested past MAX_DEPTH, found
+    without recursion, so a nesting depth json.loads gives up on is still read. An empty list
+    when the document is not a list; None when it is not valid JSON."""
+    stack: list[str] = []
+    want, pos, found = "value", 0, []
+    index, start, deepest = -1, 0, 0
+    while m := _TOKEN.match(text, pos):
+        opening, closing, mark, scalar = m.groups()
+        in_list = len(stack) == 1 and stack[0] == "["
+        if opening or scalar:
+            if want in ("key", "key or close"):
+                if not (scalar and scalar[0] == '"'):
+                    return None
+                want = ":"
+            elif want not in ("value", "value or close"):
+                return None
+            elif opening:
+                if in_list:
+                    index, start, deepest = index + 1, m.start(1), 0
+                stack.append(opening)
+                deepest = max(deepest, len(stack) - 1)
+                want = "value or close" if opening == "[" else "key or close"
+            else:
+                index += in_list
+                want = ", or close" if stack else "end"
+        elif closing:
+            if not stack or (stack[-1] == "[") != (closing == "]") or want not in (
+                    ", or close", "value or close" if closing == "]" else "key or close"):
+                return None
+            stack.pop()
+            if len(stack) == 1 and stack[0] == "[" and deepest > MAX_DEPTH:
+                found.append((index, start, m.end()))
+            want = ", or close" if stack else "end"
+        elif mark == ",":
+            if want != ", or close" or not stack:
+                return None
+            want = "value" if stack[-1] == "[" else "key"
+        else:
+            if want != ":":
+                return None
+            want = "value"
+        pos = m.end()
+    if want != "end" or text[pos:].strip(" \t\n\r"):
+        return None
+    return found if text.lstrip(" \t\n\r")[:1] == "[" else []
+
+
+def _loads(text: str) -> object:
+    return json.loads(text, parse_constant=_no_constant, parse_int=_number)
+
+
+def _loads_deep(text: str) -> object:
+    """A document json.loads ran out of stack on. In a list, each item nested too deeply is
+    replaced by _DEEP and the rest is parsed, as the web page reads the same file."""
+    deep = _deep_items(text)
+    if deep is None:
+        raise ReportError("not valid JSON, which section 5 requires: nested too deeply to say where")
+    if not deep:
+        raise ReportError(TOO_DEEP)
+    parts, at = [], 0
+    for _, start, end in deep:
+        parts += [text[at:start], "null"]
+        at = end
+    try:
+        doc = _loads("".join(parts) + text[at:])
+    except RecursionError:
+        raise ReportError(TOO_DEEP) from None
+    for i, _, _ in deep:
+        doc[i] = _DEEP
+    return doc
+
+
 def parse_items(data: bytes) -> list[Report | ReportError]:
     """Each report in a document, or the reason it cannot be read, so one bad
     report does not cost the rest of the file."""
@@ -362,18 +444,21 @@ def parse_items(data: bytes) -> list[Report | ReportError]:
         # RFC 8259 section 8.1: UTF-8 only. json.loads on bytes would also take UTF-16 and UTF-32,
         # which the web page refuses; a leading byte order mark is allowed, as the browser allows it
         text = _no_lone_surrogates(data.decode("utf-8-sig"))
-        doc = json.loads(text, parse_constant=_no_constant, parse_int=_number)
+        try:
+            doc = _loads(text)
+        except RecursionError:
+            doc = _DEEP
     # ValueError is a backstop: JSONDecodeError and UnicodeDecodeError are both ValueErrors
     except ValueError as e:
         raise ReportError(f"not valid JSON, which section 5 requires: {e}") from None
-    except RecursionError:
-        raise ReportError(TOO_DEEP) from None
+    if doc is _DEEP:
+        doc = _loads_deep(text)
     items = doc if isinstance(doc, list) else [doc]
     if not items:
         raise ReportError("empty list")
     out: list[Report | ReportError] = []
     for o in items:
-        if _too_deep(o):
+        if o is _DEEP or _too_deep(o):
             out.append(ReportError(TOO_DEEP))
             continue
         try:
