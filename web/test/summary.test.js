@@ -23,3 +23,21 @@ test('a stream that does carry a watched count is compared', async () => {
   const doc = await read(file('r.json', [rep(0), rep(1)]));
   assert.equal(doc.streams[0].not_compared, null);
 });
+
+// Section 5.2.1: version lets the provider mark a deviation from previous versions. A field
+// that appears or goes missing is not that, and has its own warning.
+test('a version that appears or goes missing is not called a version change', async () => {
+  const CHANGED = 'Report version changed from 1 to 2 on 2026-10-04: the provider may have changed what a category counts.';
+  const cases = [
+    [[null, '1'], ['Reports carry a version from 2026-10-02: 1.']],
+    [['1', null], ['Report version is missing on 2026-10-02.']],
+    [['1', null, '1'], ['Report version is missing on 2026-10-02.']],
+    [['1', null, null, '2'], ['Report version is missing on 2026-10-02.', CHANGED]],
+    [['1', '1', '1', '2'], [CHANGED]],
+    [[null, null], []],
+  ];
+  for (const [versions, notes] of cases) {
+    const doc = await read(file('r.json', versions.map((v, i) => rep(i, undefined, { version: v }))));
+    assert.deepEqual(doc.streams[0].notes, notes, JSON.stringify(versions));
+  }
+});

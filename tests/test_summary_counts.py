@@ -39,3 +39,26 @@ def test_a_count_named_like_an_object_member_is_not_a_watched_count(tmp_path, na
     (s,) = streams(loaded.reports)
     assert s.changes == [] and s.not_compared == NOTHING_COMPARED
     assert ALL_CLEAR not in to_terminal(loaded, color=False)
+
+
+# ---- a version that appears or goes missing is not a version change ----
+
+CHANGED = "Report version changed from 1 to 2 on 2026-10-04: the provider may have changed what a category counts."
+
+
+@pytest.mark.parametrize("versions,notes", [
+    ([None, "1"], ["Reports carry a version from 2026-10-02: 1."]),
+    (["1", None], ["Report version is missing on 2026-10-02."]),
+    (["1", None, "1"], ["Report version is missing on 2026-10-02."]),
+    (["1", None, None, "2"], ["Report version is missing on 2026-10-02.", CHANGED]),
+    ([None, None, "1", "2"], ["Reports carry a version from 2026-10-03: 1.", CHANGED]),
+    (["1", "1", "1", "2"], [CHANGED]),
+    (["1", "1"], []),
+    ([None, None], []),
+])
+def test_version_notes(tmp_path, versions, notes):
+    reports = [rep(i, [{"classification": {"inbox": 1}}]) for i in range(len(versions))]
+    for r, v in zip(reports, versions):
+        r["header"]["version"] = v
+    (s,) = streams(read(tmp_path, reports).reports)
+    assert s.notes == notes

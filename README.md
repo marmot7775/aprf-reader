@@ -87,7 +87,8 @@ of one step is left out as rounding. With one report, or no inbox, unwanted or
 negative count on two reports in a row, nothing was compared, and the reader
 says so rather than calling the stream steady.
 A change in the report's `version` field is called out, since the draft uses it
-to mark a change in what a category counts.
+to mark a change in what a category counts. A version that goes missing, or
+first appears, is noted as that and not as a change.
 
 ## What it does
 

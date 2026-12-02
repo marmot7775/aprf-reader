@@ -811,11 +811,19 @@
     s.changes = s.changeList.map((c) => c.text);
 
     const notes = [];
+    // pv is the day before's version; stated is the last version a report gave. A missing
+    // version has its own warning and is not the provider marking a change (section 5.2.1).
     let pv = null;
+    let stated = '';
     for (const d of days) {
       const r = byDay.get(d);
-      if (pv !== null && r.version !== pv) notes.push('Report version changed from ' + pv + ' to ' + r.version + ' on ' + d + ': the provider may have changed what a category counts.');
+      if (pv !== null && r.version !== pv) {
+        if (!r.version) notes.push('Report version is missing on ' + d + '.');
+        else if (!stated) notes.push('Reports carry a version from ' + d + ': ' + r.version + '.');
+        else if (r.version !== stated) notes.push('Report version changed from ' + stated + ' to ' + r.version + ' on ' + d + ': the provider may have changed what a category counts.');
+      }
       pv = r.version;
+      stated = r.version || stated;
     }
     // "TBD" is the draft samples' placeholder
     const extra = [...new Set(days.map((d) => byDay.get(d).extra_info))].filter((t) => t !== '' && t !== 'TBD').sort(cmp);

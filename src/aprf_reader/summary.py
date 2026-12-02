@@ -153,12 +153,20 @@ class Stream:
     @cached_property
     def notes(self) -> list[str]:
         out = []
+        # prev is the day before's version; stated is the last version a report gave. A missing
+        # version has its own warning and is not the provider marking a change (section 5.2.1).
         prev: str | None = None
+        stated = ""
         for d, r in sorted(self.by_day.items()):
             if prev is not None and r.version != prev:
-                out.append(f"Report version changed from {prev} to {r.version} on {d}: "
-                           "the provider may have changed what a category counts.")
-            prev = r.version
+                if not r.version:
+                    out.append(f"Report version is missing on {d}.")
+                elif not stated:
+                    out.append(f"Reports carry a version from {d}: {r.version}.")
+                elif r.version != stated:
+                    out.append(f"Report version changed from {stated} to {r.version} on {d}: "
+                               "the provider may have changed what a category counts.")
+            prev, stated = r.version, r.version or stated
         # "TBD" is the draft samples' placeholder
         out += [f"Provider note: {t}" for t in sorted({r.extra_info for r in self.by_day.values()} - {"", "TBD"}, key=name_order)]
         sdi = sorted({r.sdi_used for r in self.by_day.values() if uses_sdi(r.sdi_used)}, key=name_order)
