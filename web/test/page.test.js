@@ -68,3 +68,47 @@ test('a count no day has from every segment gets a line, not a chart', async () 
   assert.equal(inbox.kids[1].textContent, 'No day has this count from every segment, so there is no daily sum to show.');
   assert.equal(inbox.all((el) => el.tagName === 'svg').length, 0);
 });
+
+// ---- a read that fails ----
+
+const shown = (p) => !p.$('results').hidden && p.$('results').kids.length > 0;
+
+test('a failed read clears the earlier summary and brings the message into view', async () => {
+  const p = page();
+  await p.paste(JSON.stringify([rep(0), rep(1)]));
+  assert.ok(shown(p));
+  assert.equal(p.$('status').textContent, '');
+  await p.paste('{"not": "a report"}');
+  // The summary of the earlier files is gone, so it cannot pass for a reading of these
+  assert.ok(!shown(p));
+  assert.equal(p.$('results').hidden, true);
+  assert.equal(p.$('status').textContent, 'No APRF reports found in 1 file. First problem: no header object (section 5.2.1).');
+  assert.ok(p.$('status').classList.contains('error'));
+  assert.equal(p.$('status').scrolled, 1);
+  // A good read afterwards shows a summary again and clears the message
+  await p.paste(JSON.stringify(rep(0)));
+  assert.ok(shown(p));
+  assert.equal(p.$('status').textContent, '');
+});
+
+test('a read that throws clears the earlier summary too', async () => {
+  const p = page();
+  await p.paste(JSON.stringify(rep(0)));
+  assert.ok(shown(p));
+  // A file that cannot be read at all, as when it was deleted after being picked
+  const notes = p.sent.length + 1;
+  p.$('files').fire('change', { target: { files: [{ name: 'gone.json', size: 10, arrayBuffer: () => Promise.reject(new Error('could not be read')) }] } });
+  await p.settle(notes);
+  assert.ok(!shown(p));
+  assert.equal(p.$('status').textContent, 'Something went wrong reading those files: could not be read');
+  assert.equal(p.$('status').scrolled, 1);
+});
+
+test('the page sends one visit note and one note per read, to dns-audit.com only, with counts only', async () => {
+  const p = page();
+  await p.paste(JSON.stringify(rep(0, undefined, { dkim_domain: 'secret.example', source: 'Hidden Provider' })));
+  await p.paste('{"not": "a report"}');
+  assert.deepEqual(p.sent.map((s) => s.url), new Array(3).fill('https://dns-audit.com/api/usage'));
+  assert.deepEqual(p.sent.map((s) => s.body.status), [undefined, 'ok', 'none']);
+  assert.ok(!/secret|Hidden/.test(JSON.stringify(p.sent)));
+});

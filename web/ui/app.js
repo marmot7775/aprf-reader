@@ -63,13 +63,24 @@
     return APRF.sortFiles(files);
   }
 
+  // A read that gave no summary. Whatever summary is on screen belongs to earlier files, so
+  // it is taken away, or it would pass for a reading of these; and the message is brought
+  // into view, since on a phone the status line is far above the results.
+  function failed(text) {
+    current = null;
+    $('results').hidden = true;
+    $('results').replaceChildren();
+    status(text, true);
+    $('status').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
+  }
+
   async function run(entries, label) {
-    if (!entries.length) { status('No report files found there.', true); return; }
+    if (!entries.length) { failed('No report files found there.'); return; }
     status('Reading ' + APRF.plural(entries.length, 'file') + '...');
     try {
       const loaded = await APRF.load(await readAll(entries));
       if (!loaded.reports.length) {
-        status('No APRF reports found in ' + APRF.plural(entries.length, 'file') + '. ' + (loaded.skipped[0] ? 'First problem: ' + loaded.skipped[0][1] + '.' : ''), true);
+        failed('No APRF reports found in ' + APRF.plural(entries.length, 'file') + '. ' + (loaded.skipped[0] ? 'First problem: ' + loaded.skipped[0][1] + '.' : ''));
         note(loaded, label === 'sample', 'none');
         return;
       }
@@ -78,7 +89,7 @@
       render();
       note(loaded, label === 'sample', loaded.skipped.length ? 'partial' : 'ok');
     } catch (e) {
-      status('Something went wrong reading those files: ' + e.message, true);
+      failed('Something went wrong reading those files: ' + e.message);
       note(null, label === 'sample', 'error');
     }
   }
