@@ -48,4 +48,13 @@ function zip(members) {
   return new Uint8Array(Buffer.concat([...locals, ...central, end]));
 }
 
-module.exports = { zip,  APRF, DAY, START, rep, utf8, file, load, read };
+// A report email as text: multipart/report with the report attached as application/json.
+// subject and filename are written into the headers exactly as given.
+function eml(report, subject, filename, extra) {
+  return ['From: aprf-noreply@example.net', 'Subject: ' + subject, 'MIME-Version: 1.0',
+    'Content-Type: multipart/report; boundary="frontier"', '', '--frontier', 'Content-Type: text/plain', '', 'Report attached.',
+    '--frontier', 'Content-Type: application/json', 'Content-Disposition: attachment; ' + (extra || 'filename="' + filename + '"'), '',
+    JSON.stringify(report), '--frontier--', ''].join('\n');
+}
+
+module.exports = { zip, eml,  APRF, DAY, START, rep, utf8, file, load, read };

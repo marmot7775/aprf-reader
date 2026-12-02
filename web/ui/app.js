@@ -48,10 +48,18 @@
     el.classList.toggle('error', !!error);
   }
 
+  // Only a file this large is taken to have failed for its size; any other failure is reported
+  const BIG_FILE = 256 * 1024 * 1024;
   async function readAll(entries) {
     // entries: [{ name, file }]; read in name order so results never depend on drop order
     const files = [];
-    for (const { name, file } of entries) files.push({ name, bytes: new Uint8Array(await file.arrayBuffer()) });
+    for (const { name, file } of entries) {
+      let bytes = null;
+      // A file past what the browser can hold in memory (about 2 GB) fails here. It is
+      // passed on with no bytes and skipped with a reason, so the other files are still read.
+      try { bytes = new Uint8Array(await file.arrayBuffer()); } catch (e) { if (!(file.size > BIG_FILE)) throw e; }
+      files.push({ name, bytes });
+    }
     return APRF.sortFiles(files);
   }
 

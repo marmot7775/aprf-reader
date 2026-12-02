@@ -678,18 +678,26 @@
   const isMbox = (name) => baseName(name) === 'mbox' || baseName(name).endsWith('.mbox');
   const wanted = (name) => SUFFIXES.some((s) => baseName(name).endsWith(s)) || isMbox(name);
 
-  // Like Python's mailbox.mbox: every line starting "From " opens a message
-  function mboxMessages(raw) {
+  // Like Python's mailbox.mbox: every line starting "From " opens a message. The mailbox is
+  // split on its bytes and each message is returned as a view of them, so a mailbox is never
+  // one string: a string holds about 512 MB at most, and a whole mailbox export can be larger.
+  const FROM = [0x46, 0x72, 0x6f, 0x6d, 0x20];
+  function mboxMessages(b) {
     const starts = [];
-    const re = /^From /gm;
-    let m;
-    while ((m = re.exec(raw))) starts.push(m.index);
+    for (let i = 0; i >= 0 && i < b.length; i = b.indexOf(10, i) + 1 || -1) {
+      if (FROM.every((c, j) => b[i + j] === c)) starts.push(i);
+    }
     return starts.map((at, i) => {
-      const msg = raw.slice(at, i + 1 < starts.length ? starts[i + 1] : raw.length);
-      const nl = msg.indexOf('\n');
-      return nl < 0 ? '' : msg.slice(nl + 1);
+      const end = i + 1 < starts.length ? starts[i + 1] : b.length;
+      const nl = b.indexOf(10, at);
+      return b.subarray(nl < 0 || nl >= end ? end : nl + 1, end);
     });
   }
+  // One message is read as a string, so it has to fit in one with room to spare
+  const MAX_MESSAGE = 256 * 1024 * 1024;
+  const MESSAGE_TOO_LARGE = 'larger than 256 MB, more than the page reads in one message; the command line reads it';
+  // A file the browser could not hand over at all (ui/app.js readAll): bytes is null
+  const FILE_TOO_LARGE = 'too large for the browser to read; the command line reads it, or export a smaller mailbox';
 
   // Counts compared without regard to key order, as Python compares dicts
   const canon = (segs) => JSON.stringify(segs.map((g) => [g.path,
@@ -831,6 +839,7 @@
       else for (const [w, d, m, digest] of r.payloads) add(w, d, m, digest);
     };
     const ready = await Promise.all(files.map(async ({ name, bytes }) => {
+      if (!bytes) return { skip: [name, FILE_TOO_LARGE] };
       if (isMbox(name)) return null;
       if (!baseName(name).endsWith('.zip')) return prepare(name, bytes);
       try { return { zip: await zipFiles(name, bytes, prepare) }; } catch (e) {
@@ -847,11 +856,15 @@
         if (isMbox(name)) {
           // An mbox can be large, so only its attachments are size-checked
           let without = 0;
-          const msgs = mboxMessages(latin1(bytes));
+          const msgs = mboxMessages(bytes);
           for (let i = 0; i < msgs.length; i++) {
             const label = name + ' message ' + (i + 1);
+            if (msgs[i].length > MAX_MESSAGE) {
+              out.skipped.push([label, MESSAGE_TOO_LARGE]);
+              continue;
+            }
             let found;
-            try { found = await attachments(msgs[i], label); } catch (e) {
+            try { found = await attachments(latin1(msgs[i]), label); } catch (e) {
               if (!(e instanceof ReportError)) throw e;
               out.skipped.push([label, e.message]);
               continue;
@@ -1158,6 +1171,7 @@ tr.gap td{background:var(--gap);color:var(--muted)}tr.trend td{border-bottom:2px
     [/inside a zip is not read/, 'nested_archive'],
     [/^encrypted in the zip$/, 'encrypted'],
     [/^larger than /, 'too_large'],
+    [/^too large for the browser/, 'too_large'],
     [/could not be unpacked/, 'unpack_failed'],
     [/does not unpack/, 'unpack_failed'],
     [/with no report attached$/, 'no_report_attached'],

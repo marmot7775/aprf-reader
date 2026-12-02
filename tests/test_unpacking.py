@@ -119,3 +119,15 @@ def test_zip_members_packed_with_bzip2_or_lzma_are_skipped_by_both(tmp_path):
     loaded = read([z])
     assert len(loaded.reports) == 2
     assert loaded.skipped == [(f"{z}/b.json", ZIP_METHOD), (f"{z}/c.json", ZIP_METHOD)]
+
+
+# ---- mailbox ----
+
+def test_mailbox_with_crlf_lines_and_a_bare_carriage_return(tmp_path):
+    one = email(RAW, "json", "r.json").as_bytes().replace(b"\n", b"\r\n")
+    two = email(json.dumps(report(1)).encode(), "json", "r2.json").as_bytes()
+    # "\rFrom " is not the start of a line, so it does not open a message
+    data = b"From a@example.net Thu Oct  1 00:00:00 2026\r\n" + one + b"\r\nnote\rFrom here on\r\n\r\n" \
+        + b"From b@example.net Fri Oct  2 00:00:00 2026\n" + two + b"\n"
+    loaded = read([put(tmp_path, "crlf.mbox", data)])
+    assert len(loaded.reports) == 2 and loaded.skipped == []

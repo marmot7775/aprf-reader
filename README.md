@@ -194,7 +194,11 @@ discussion is the [thread on the -01 I-D Action](https://mailarchive.ietf.org/ar
 
 ## How the web page is built
 
-`web/src/aprf.js` is a JavaScript port of the Python reader.
+`web/src/aprf.js` is a JavaScript port of the Python reader. One limit is the
+page's own: a browser holds a file in memory, so one message of more than
+256 MB in a mailbox export, or a file too large for the browser to open at all,
+is skipped there with a reason that points to the command line, which reads a
+mailbox of any size one message at a time.
 `tests/test_web_parity.py` runs both on the same files (JSON, gzip, saved
 emails, forwarded emails, mailbox exports, duplicates and hostile text) and
 requires the same JSON, Markdown and HTML output, so the page and the command

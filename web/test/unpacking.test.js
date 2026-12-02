@@ -59,3 +59,42 @@ test('a zip member packed with bzip2 or LZMA is skipped with a reason that says 
   // The usage note counts it with the other failed unpacks, not as a parse failure
   assert.equal(APRF.skipCode(reason), 'unpack_failed');
 });
+
+// ---- mailbox exports ----
+
+const { eml, load } = require('./helpers.js');
+const boxed = (n, text) => 'From sender' + n + '@example.net Thu Oct  1 00:00:00 2026\n' + text + '\n';
+
+test('a mailbox is split at lines that start with From, CRLF or LF', async () => {
+  const one = eml(rep(0), 'APRF: 20261001_example.com_s1_P', '20261001_example.com_s1_P.json').replace(/\n/g, '\r\n');
+  const two = eml(rep(1), 'APRF: 20261002_example.com_s1_P', '20261002_example.com_s1_P.json');
+  // "\rFrom " is not the start of a line, and neither is "From" in the middle of one
+  const doc = await read(file('crlf.mbox', boxed(1, one).replace(/\n$/, '\r\nnote\rFrom here on, not From there\r\n\r\n') + boxed(2, two)));
+  assert.equal(doc.reports, 2);
+  assert.deepEqual(doc.skipped, []);
+  assert.deepEqual(doc.warnings, []);
+});
+
+test('a mailbox export larger than one string can hold is read message by message', async () => {
+  // V8 caps a string near 512 MB; the mailbox used to be turned into one string
+  const first = utf8(boxed(1, eml(rep(0), 'APRF: x', 'a.json')));
+  const huge = utf8('From big@example.net Thu Oct  1 00:00:00 2026\n');
+  const last = utf8('\n' + boxed(3, eml(rep(1), 'APRF: x', 'b.json')));
+  const bytes = new Uint8Array(540 * 1024 * 1024);
+  bytes.set(first, 0);
+  bytes.set(huge, first.length);
+  bytes.set(last, bytes.length - last.length);
+  const loaded = await load(file('All mail.mbox', bytes), file('other.json', rep(5)));
+  assert.equal(loaded.reports.length, 3);
+  // The message in the middle is 540 MB of nothing: skipped by itself, with a reason
+  assert.deepEqual(loaded.skipped, [['All mail.mbox message 2', 'larger than 256 MB, more than the page reads in one message; the command line reads it']]);
+});
+
+test('a file the browser could not hand over is skipped, and the other files are still read', async () => {
+  const { APRF } = require('./helpers.js');
+  const loaded = await load({ name: 'Takeout.mbox', bytes: null }, file('a.json', rep(0)));
+  assert.equal(loaded.reports.length, 1);
+  assert.deepEqual(loaded.skipped, [['Takeout.mbox', 'too large for the browser to read; the command line reads it, or export a smaller mailbox']]);
+  assert.deepEqual(loaded.skipped.map(([, r]) => APRF.skipCode(r)), ['too_large']);
+  assert.equal(APRF.skipCode('larger than 256 MB, more than the page reads in one message; the command line reads it'), 'too_large');
+});
