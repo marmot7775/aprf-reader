@@ -58,6 +58,8 @@
   // Section 4.3: the separator MUST be a printable ASCII character and MUST NOT be any of ";=,".
   // The field name may hold ";" itself.
   const SDI_FORMAT = /^[!-9;-~]+,[!-+\--:<>-~]$/;
+  // Section 4.3: "There MUST be a limit of four parts within the header."
+  const MAX_SEGMENT_PARTS = 4;
   const ONE_DAY = 'not one UTC day from 00:00:00 to 23:59:59, which draft section 5.1 requires';
 
   // ---- report.py ----
@@ -155,7 +157,9 @@
       extra_info: text(h.extra_info) || '',
       segments,
       warnings: reportWarnings(h, segments).concat(body.flatMap((s, i) => (s && typeof s === 'object' && typeof s.segment === 'string'
-        ? [['segment is a string; section 5.2.2 says a list of strings. Read as a one-item list', 'body[' + i + ']']] : []))),
+        ? [['segment is a string; section 5.2.2 says a list of strings. Read as a one-item list', 'body[' + i + ']']] : [])),
+      segments.flatMap((g, i) => (g.path.length > MAX_SEGMENT_PARTS
+        ? [['segment has ' + g.path.length + ' parts; section 4.3 allows four. Read as given', 'body[' + i + ']']] : []))),
       // Section 8: the report's date is its ending date, in UTC
       day,
     };

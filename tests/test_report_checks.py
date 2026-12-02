@@ -61,3 +61,18 @@ def test_comcast_decoration_is_still_trimmed(tmp_path):
     loaded = load([p])
     assert [r.sdi_used for r in loaded.reports] == ["N/A - Beta - Not in use", "X-Thing"]
     check([p])
+
+
+# ---- a segment has at most four parts (section 4.3) ----
+
+def test_segment_with_more_than_four_parts_is_read_with_a_warning(tmp_path):
+    seg = lambda *path: {"segment": list(path), "classification": {"inbox": 1}}
+    p = put(tmp_path / "r.json", rep(0, [seg("a", "b", "c", "d"), seg("a", "b", "c", "d", "e", "f"), seg(*"abcde"), seg(*"uvwxyz")],
+                                     sdi_used="Hdr,^"))
+    loaded = load([p])
+    assert loaded.warnings == [
+        ("segment has 6 parts; section 4.3 allows four. Read as given", "body[1]", str(p)),
+        ("segment has 5 parts; section 4.3 allows four. Read as given", "body[2]", str(p)),
+        ("segment has 6 parts; section 4.3 allows four. Read as given", "body[3]", str(p))]
+    assert "| 2026-10-01 | a / b / c / d / e / f | 1 |" in to_markdown(loaded)
+    check([p])

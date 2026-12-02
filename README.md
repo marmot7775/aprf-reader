@@ -137,6 +137,7 @@ the draft. On the web page, Copy for a draft review copies them as text.
 | `contact_info` or `extra_info` not text or a number (ignored) | 5.2.1 |
 | A placement key other than the four section 6 names, or an engagement key other than positive, neutral and negative | 6, 5.2.2 |
 | A name or subject that writes `/` or `*` some other way, as a file name must | 8 is silent |
+| A segment with more than four parts | 4.3 |
 | The same day twice from one provider | 8.2 |
 
 The `sdi` value is a header field name, a comma and one separator, which

@@ -35,6 +35,8 @@ NAMED_CLASSIFICATION = ("inbox", "unwanted", "forwarded", "promotional")
 # Section 4.3: the separator MUST be a printable ASCII character and MUST NOT be any of ";=,".
 # The field name may hold ";" itself.
 SDI_FORMAT = re.compile(r"[!-9;-~]+,[!-+\--:<>-~]")
+# Section 4.3: "There MUST be a limit of four parts within the header."
+MAX_SEGMENT_PARTS = 4
 
 
 class ReportError(ValueError):
@@ -230,7 +232,9 @@ def _report(obj: object) -> Report:
         segments=segments,
         warnings=_warnings(h, segments) + tuple(
             ("segment is a string; section 5.2.2 says a list of strings. Read as a one-item list", f"body[{i}]")
-            for i, s in enumerate(body) if isinstance(s, dict) and isinstance(s.get("segment"), str)),
+            for i, s in enumerate(body) if isinstance(s, dict) and isinstance(s.get("segment"), str)) + tuple(
+            (f"segment has {len(s.path)} parts; section 4.3 allows four. Read as given", f"body[{i}]")
+            for i, s in enumerate(segments) if len(s.path) > MAX_SEGMENT_PARTS),
     )
 
 

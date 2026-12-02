@@ -27,3 +27,14 @@ test('the decoration around a value that is not well formed is still trimmed', a
   const doc = await read(file('r.json', [rep(0, undefined, { sdi_used: '- X-Thing -' })]));
   assert.deepEqual(doc.streams[0].notes, ['SDI used: X-Thing']);
 });
+
+// Section 4.3: "There MUST be a limit of four parts within the header."
+test('a segment with more than four parts is read, with a warning that names section 4.3', async () => {
+  const seg = (...path) => ({ segment: path, classification: { inbox: 1 } });
+  const doc = await read(file('r.json', rep(0, [seg('a', 'b', 'c', 'd'), seg('a', 'b', 'c', 'd', 'e', 'f'), seg('a', 'b', 'c', 'd', 'e')], { sdi_used: 'Hdr,^' })));
+  assert.deepEqual(doc.warnings, [
+    { warning: 'segment has 6 parts; section 4.3 allows four. Read as given', times: 1, first: 'r.json', detail: 'body[1]' },
+    { warning: 'segment has 5 parts; section 4.3 allows four. Read as given', times: 1, first: 'r.json', detail: 'body[2]' },
+  ]);
+  assert.deepEqual(doc.streams[0].days[0].segments[1].segment, ['a', 'b', 'c', 'd', 'e', 'f']);
+});
