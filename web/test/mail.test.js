@@ -33,3 +33,18 @@ test('text that only looks like an encoded word is left as it is', async () => {
   const [w] = await section8(eml(rep(0), 'APRF: =?utf-8?x?abc?=', '20261001_example.com_s1_P.json'));
   assert.equal(w.detail, 'APRF: =?utf-8?x?abc?=; expected APRF: 20261001_example.com_s1_P');
 });
+
+// The note that ends section 8 ties "!" and the empty selector field to wildcard discovery,
+// which a report does not show, and says nothing about the domain field.
+test('the proposed selector stand-ins pass for any selector; a stand-in for the domain warns', async () => {
+  const check = async (header, base) => (await section8(eml(rep(0, undefined, Object.assign({ source: 'Prov' }, header)), 'APRF: ' + base, base + '.json'))).map((w) => w.warning.split(/[:;]/)[0]);
+  assert.deepEqual(await check({ dkim_selector: 's1' }, '20261001_example.com_!_Prov'), []);
+  assert.deepEqual(await check({ dkim_selector: 's1' }, '20261001_example.com__Prov'), []);
+  assert.deepEqual(await check({ dkim_selector: '*' }, '20261001_example.com_!_Prov'), []);
+  assert.deepEqual(await check({ dkim_selector: 's1' }, '20261001_example.com_s2_Prov'), ['attachment name does not follow section 8', 'subject does not follow section 8']);
+  const rolled = ['attachment name stands in for the whole rolled-up domain', 'subject stands in for the whole rolled-up domain'];
+  assert.deepEqual(await check({ dkim_domain: '*.example.org' }, '20261001_!_s1_Prov'), rolled);
+  assert.deepEqual(await check({ dkim_domain: '*.example.org' }, '20261001__s1_Prov'), rolled);
+  // Not rolled up: a stand-in for the domain is a plain mismatch
+  assert.deepEqual(await check({}, '20261001_!_s1_Prov'), ['attachment name does not follow section 8', 'subject does not follow section 8']);
+});

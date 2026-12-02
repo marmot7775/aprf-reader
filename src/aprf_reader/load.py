@@ -199,20 +199,27 @@ def _differs(kept: Report, dropped: Report) -> str:
     return ", with different counts" if kept.segments != dropped.segments else ", same counts"
 
 
-# What stands in for a rolled-up selector (header "*") or domain (header "*.example.org") in
-# the name and subject is unsettled in -01: "!" and an empty field have been proposed on the
-# list. Accept those and "*" until -02 decides; revisit then. Thread on the -01 I-D Action:
-# https://mailarchive.ietf.org/arch/msg/mailmaint/qA9kIVnK5-9w1uvL48x6wleAUMk/
-ROLLUP_STANDINS = ("!", "", "*")
+# The note that ends section 8 of -01: "I'd like to suggest that if the discovery was based on a
+# wildcard record that the <DKIM Selector> above be an "!", or we just omit it completely (and
+# have two underscores in a row)." A report does not say how its destination was discovered,
+# so both forms are accepted for any selector. Revisit at -02.
+SELECTOR_STANDINS = ("!", "")
+# -01 proposes nothing for a rolled-up domain (header "*.example.org"). The same stand-ins and
+# "*" in place of the whole domain are still read, now with a warning: the name then no longer
+# says which domain the report is for.
+DOMAIN_STANDINS = ("!", "", "*")
+DOMAIN_STANDIN = ("stands in for the whole rolled-up domain; the note in section 8 suggests \"!\" or an "
+                  "empty field for the selector only")
 
 
-def _names(r: Report) -> list[str]:
-    """Section 8 bases for a report, the header's own spelling first: the ending date,
-    then domain, selector and source with spaces removed."""
-    sels = [r.dkim_selector] + (list(ROLLUP_STANDINS) if r.dkim_selector == "*" else [])
-    doms = [r.dkim_domain] + (list(ROLLUP_STANDINS) if r.dkim_domain.startswith("*.") else [])
+def _names(r: Report) -> tuple[list[str], list[str]]:
+    """Section 8 bases for a report, the header's own spelling first: the ending date, then
+    domain, selector and source with spaces removed. Then the bases that stand in for the
+    whole of a rolled-up domain."""
+    sels = list(dict.fromkeys((r.dkim_selector, *SELECTOR_STANDINS)))
     src = r.source.replace(" ", "")
-    return list(dict.fromkeys(f"{r.day:%Y%m%d}_{d}_{s}_{src}" for d in doms for s in sels))
+    bases = lambda doms: [f"{r.day:%Y%m%d}_{d}_{s}_{src}" for d in doms for s in sels]
+    return bases([r.dkim_domain]), bases(DOMAIN_STANDINS) if r.dkim_domain.startswith("*.") else []
 
 
 # Characters a file name cannot hold on common systems; "Comcast/Xfinity" and a "*" roll-up
@@ -241,19 +248,23 @@ def _mail_warnings(mail: Mail, items: list) -> list[tuple[str, str]]:
     if len(items) > 1:
         out.append(("one attachment holds several reports; the section 8 name and subject fit one", f"{len(items)} reports"))
     elif isinstance(items[0], Report):
-        bases = _names(items[0])
+        bases, rolled = _names(items[0])
         base, ext = bases[0], (".json.gz" if mail.gz else ".json")
         file = base + ext
         if any(mail.name.lower() == (b + ext).lower() for b in bases):
             pass
-        elif any(_loose(b + ext, mail.name) for b in bases):
+        elif any(mail.name.lower() == (b + ext).lower() for b in rolled):
+            out.append((f"attachment name {DOMAIN_STANDIN}", f"{mail.name}; section 8 gives {file}"))
+        elif any(_loose(b + ext, mail.name) for b in bases + rolled):
             out.append((NAME_UNSAFE, f"{mail.name}; section 8 gives {file}"))
         else:
             out.append(("attachment name does not follow section 8: <yyyymmdd>_<DKIM domain>_<DKIM selector>_<source>.json",
                         f"{mail.name or '(none)'}; expected {file}"))
         if any(mail.subject.lower() == f"APRF: {b}".lower() for b in bases):
             pass
-        elif any(_loose(f"APRF: {b}", mail.subject) for b in bases):
+        elif any(mail.subject.lower() == f"APRF: {b}".lower() for b in rolled):
+            out.append((f"subject {DOMAIN_STANDIN}", f"{mail.subject}; section 8 gives APRF: {base}"))
+        elif any(_loose(f"APRF: {b}", mail.subject) for b in bases + rolled):
             out.append((SUBJECT_UNSAFE, f"{mail.subject}; section 8 gives APRF: {base}"))
         else:
             out.append(("subject does not follow section 8: APRF: <yyyymmdd>_<DKIM domain>_<DKIM selector>_<source>",

@@ -286,11 +286,16 @@ def _section_8(loaded) -> list:
     return [(w, d) for w, d, _ in loaded.warnings if re.search(r"sections? 8(?!\.\d)", w)]
 
 
+DOMAIN_STANDIN = ["attachment name stands in for the whole rolled-up domain",
+                  "subject stands in for the whole rolled-up domain"]
+
+
 @pytest.mark.parametrize("name", sorted(p.name for p in ROLLUP.glob("*.eml")))
 def test_rollup_standins_pass_section_8(name):
     loaded = load([ROLLUP / name])
     assert len(loaded.reports) == 1 and not loaded.skipped
-    assert _section_8(loaded) == []
+    # The section 8 note covers the selector; a stand-in for the whole domain is read with a warning
+    assert [w.split(";")[0] for w, _ in _section_8(loaded)] == (DOMAIN_STANDIN if name.startswith("domain") else [])
 
 
 def _rewrite(src: Path, dst: Path, name: str, **header) -> Path:
@@ -305,12 +310,23 @@ def _rewrite(src: Path, dst: Path, name: str, **header) -> Path:
     return dst
 
 
-def test_standins_apply_only_to_a_rolled_up_field(tmp_path):
-    # A literal selector written as "!" in the name, or a rolled-up selector written as a
-    # real one, is still a mismatch: a warning, not a rejection.
+def test_selector_standins_pass_for_any_selector(tmp_path):
+    # The section 8 note ties "!" and the empty field to wildcard discovery, which a report
+    # does not show, so a report that names its selector may carry either.
     src = ROLLUP / "selector_bang.eml"
-    cases = [_rewrite(src, tmp_path / "literal.eml", "20261001_example.com_!_ExampleMail", dkim_selector="s1"),
-             _rewrite(src, tmp_path / "named.eml", "20261001_example.com_s1_ExampleMail")]
+    for name in ("20261001_example.com_!_ExampleMail", "20261001_example.com__ExampleMail"):
+        loaded = load([_rewrite(src, tmp_path / "named.eml", name, dkim_selector="s1")])
+        assert len(loaded.reports) == 1 and not loaded.skipped
+        assert _section_8(loaded) == [], name
+
+
+def test_standins_do_not_cover_other_mismatches(tmp_path):
+    # A rolled-up selector written as a real one, "*" for a named selector, and a stand-in for
+    # the domain of a report that is not rolled up are still mismatches: a warning, not a rejection.
+    src = ROLLUP / "selector_bang.eml"
+    cases = [_rewrite(src, tmp_path / "named.eml", "20261001_example.com_s1_ExampleMail"),
+             _rewrite(src, tmp_path / "star.eml", "20261001_example.com_*_ExampleMail", dkim_selector="s1"),
+             _rewrite(src, tmp_path / "domain.eml", "20261001_!_s1_ExampleMail", dkim_selector="s1")]
     for path in cases:
         loaded = load([path])
         assert len(loaded.reports) == 1 and not loaded.skipped
@@ -325,4 +341,4 @@ def test_rollup_spellings_dedupe_on_header_fields():
     assert sorted((r.dkim_domain, r.dkim_selector, r.segments[0].classification["inbox"])
                   for r in loaded.reports) == [("*.example.com", "s1", 2200), ("example.com", "*", 1200)]
     dups = [w for w, _, _ in loaded.warnings if w.startswith("the same day came twice")]
-    assert len(dups) == 4 and _section_8(loaded) == []
+    assert len(dups) == 4 and {w.split(";")[0] for w, _ in _section_8(loaded)} == set(DOMAIN_STANDIN)

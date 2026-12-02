@@ -741,17 +741,24 @@
     return new RegExp('^' + pattern + '$', 'su').test(fold(actual));
   }
   // Section 8: the ending date, then domain, selector and source with spaces removed
-  // What stands in for a rolled-up selector (header "*") or domain (header "*.example.org") in
-  // the name and subject is unsettled in -01: "!" and an empty field have been proposed on the
-  // list. Accept those and "*" until -02 decides; revisit then. Thread on the -01 I-D Action:
-  // https://mailarchive.ietf.org/arch/msg/mailmaint/qA9kIVnK5-9w1uvL48x6wleAUMk/
-  const ROLLUP_STANDINS = ['!', '', '*'];
-  // Section 8 bases for a report, the header's own spelling first
+  // The note that ends section 8 of -01: "I'd like to suggest that if the discovery was based on
+  // a wildcard record that the <DKIM Selector> above be an "!", or we just omit it completely
+  // (and have two underscores in a row)." A report does not say how its destination was
+  // discovered, so both forms are accepted for any selector. Revisit at -02.
+  const SELECTOR_STANDINS = ['!', ''];
+  // -01 proposes nothing for a rolled-up domain (header "*.example.org"). The same stand-ins and
+  // "*" in place of the whole domain are still read, now with a warning: the name then no
+  // longer says which domain the report is for.
+  const DOMAIN_STANDINS = ['!', '', '*'];
+  const DOMAIN_STANDIN = 'stands in for the whole rolled-up domain; the note in section 8 suggests "!" or an ' +
+    'empty field for the selector only';
+  // Section 8 bases for a report, the header's own spelling first, then the bases that stand in
+  // for the whole of a rolled-up domain
   function reportNames(r) {
-    const sels = [r.dkim_selector].concat(r.dkim_selector === '*' ? ROLLUP_STANDINS : []);
-    const doms = [r.dkim_domain].concat(r.dkim_domain.startsWith('*.') ? ROLLUP_STANDINS : []);
+    const sels = [...new Set([r.dkim_selector].concat(SELECTOR_STANDINS))];
     const src = r.source.replace(/ /g, '');
-    return [...new Set(doms.flatMap((d) => sels.map((s) => r.day.replace(/-/g, '') + '_' + d + '_' + s + '_' + src)))];
+    const bases = (doms) => doms.flatMap((d) => sels.map((s) => r.day.replace(/-/g, '') + '_' + d + '_' + s + '_' + src));
+    return [bases([r.dkim_domain]), r.dkim_domain.startsWith('*.') ? bases(DOMAIN_STANDINS) : []];
   }
 
   function mailWarnings(mail, items) {
@@ -761,14 +768,16 @@
     if (mail.ctype !== want) out.push(['attachment Content-Type is not application/json, or application/gzip when compressed (sections 8 and 8.1)', mail.ctype]);
     if (items.length > 1) out.push(['one attachment holds several reports; the section 8 name and subject fit one', items.length + ' reports']);
     else if (!(items[0] instanceof ReportError)) {
-      const bases = reportNames(items[0]);
+      const [bases, rolled] = reportNames(items[0]);
       const base = bases[0];
       const ext = mail.gz ? '.json.gz' : '.json';
       const file = base + ext;
-      if (bases.some((b) => fold(mail.name) === fold(b + ext))) { /* matches */ } else if (bases.some((b) => loose(b + ext, mail.name))) out.push([NAME_UNSAFE, mail.name + '; section 8 gives ' + file]);
+      if (bases.some((b) => fold(mail.name) === fold(b + ext))) { /* matches */ } else if (rolled.some((b) => fold(mail.name) === fold(b + ext))) out.push(['attachment name ' + DOMAIN_STANDIN, mail.name + '; section 8 gives ' + file]);
+      else if (bases.concat(rolled).some((b) => loose(b + ext, mail.name))) out.push([NAME_UNSAFE, mail.name + '; section 8 gives ' + file]);
       else out.push(['attachment name does not follow section 8: <yyyymmdd>_<DKIM domain>_<DKIM selector>_<source>.json', (mail.name || '(none)') + '; expected ' + file]);
       const subj = 'APRF: ' + base;
-      if (bases.some((b) => fold(mail.subject) === fold('APRF: ' + b))) { /* matches */ } else if (bases.some((b) => loose('APRF: ' + b, mail.subject))) out.push([SUBJECT_UNSAFE, mail.subject + '; section 8 gives ' + subj]);
+      if (bases.some((b) => fold(mail.subject) === fold('APRF: ' + b))) { /* matches */ } else if (rolled.some((b) => fold(mail.subject) === fold('APRF: ' + b))) out.push(['subject ' + DOMAIN_STANDIN, mail.subject + '; section 8 gives ' + subj]);
+      else if (bases.concat(rolled).some((b) => loose('APRF: ' + b, mail.subject))) out.push([SUBJECT_UNSAFE, mail.subject + '; section 8 gives ' + subj]);
       else out.push(['subject does not follow section 8: APRF: <yyyymmdd>_<DKIM domain>_<DKIM selector>_<source>', (mail.subject || '(none)') + '; expected ' + subj]);
     }
     return out;
