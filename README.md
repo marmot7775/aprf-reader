@@ -170,7 +170,9 @@ discussion is the [thread on the -01 I-D Action](https://mailarchive.ietf.org/ar
 - **The same day from two providers:** both are kept, as separate streams.
 - **Names:** signing domains and selectors compare without case, and an
   international domain matches its `xn--` form, so `bücher.example` and
-  `xn--bcher-kva.example` are one stream. A stream is headed with the domain
+  `xn--bcher-kva.example` are one stream. `ß` and the Greek final sigma are
+  letters of their own, as in IDNA 2008 and in browsers, so `straße.example`
+  (`xn--strae-oqa.example`) and `strasse.example` are two streams. A stream is headed with the domain
   and selector as its first report writes them, and the `xn--` form follows in
   brackets when it differs; `--json` gives it as `domain_key`.
 - **The reporting window:** section 5.1 says a report MUST cover one UTC day,

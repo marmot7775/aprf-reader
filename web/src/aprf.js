@@ -165,12 +165,57 @@
     };
   }
 
+  // One label as Punycode (RFC 3492 section 6.3), as Python's punycode codec writes it
+  function punycode(label) {
+    const cps = [...label].map((c) => c.codePointAt(0));
+    let out = cps.filter((c) => c < 128).map((c) => String.fromCharCode(c)).join('');
+    const basic = out.length;
+    if (basic) out += '-';
+    const digit = (d) => String.fromCharCode(d < 26 ? 97 + d : 22 + d);
+    let n = 128; let delta = 0; let bias = 72;
+    for (let h = basic; h < cps.length; delta++, n++) {
+      const m = cps.reduce((least, c) => (c >= n && c < least ? c : least), Infinity);
+      delta += (m - n) * (h + 1);
+      n = m;
+      for (const c of cps) {
+        if (c < n) delta++;
+        if (c !== n) continue;
+        let q = delta;
+        for (let k = 36; ; k += 36) {
+          const t = k <= bias ? 1 : k >= bias + 26 ? 26 : k - bias;
+          if (q < t) break;
+          out += digit(t + ((q - t) % (36 - t)));
+          q = Math.floor((q - t) / (36 - t));
+        }
+        out += digit(q);
+        // Bias adaptation (section 6.1)
+        delta = Math.floor(delta / (h === basic ? 700 : 2));
+        delta += Math.floor(delta / (h + 1));
+        let k = 0;
+        for (; delta > 455; k += 36) delta = Math.floor(delta / 35);
+        bias = k + Math.floor((36 * delta) / (delta + 38));
+        delta = 0;
+        h++;
+      }
+    }
+    return out;
+  }
   // DNS names compare without case, and bücher.example is xn--bcher-kva.example.
-  // Only plain letters, digits, dots and hyphens are converted, as in report.py.
+  // The same rule as report.py name_key, step for step: only names of letters, digits, dots
+  // and hyphens are converted; each character in lower case, NFKC, then every label that is
+  // not ASCII as xn-- and its Punycode. ß and final sigma stay letters of their own. The
+  // browser's URL parser is not used: it reads some names as IPv4 and refuses others.
+  const PLAIN_NAME = /^[\p{L}\p{N}.-]+$/u;
+  const isAscii = (t) => /^[\x00-\x7f]*$/.test(t);
   function nameKey(domain) {
     const d = domain.toLowerCase();
-    if (/^[\x00-\x7f]*$/.test(d) || !/^[\p{L}\p{N}.-]+$/u.test(d)) return d;
-    try { return new URL('http://' + d + '/').hostname; } catch (e) { return d; }
+    if (isAscii(d) || !PLAIN_NAME.test(d)) return d;
+    let n = domain;
+    // Twice, since NFKC can bring back a capital (a script H becomes H); character by
+    // character, so a capital sigma is a small sigma wherever it stands
+    for (let i = 0; i < 2; i++) n = [...n].map((c) => c.toLowerCase()).join('').normalize('NFKC');
+    if (!PLAIN_NAME.test(n)) return d;
+    return n.split('.').map((label) => (isAscii(label) ? label : 'xn--' + punycode(label))).join('.');
   }
   const streamKey = (r) => [r.source, nameKey(r.dkim_domain), r.dkim_selector.toLowerCase()];
   // Section 5.2.1 requires source and version; a report without one is still read, with a warning

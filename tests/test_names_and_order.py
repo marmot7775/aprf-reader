@@ -69,3 +69,72 @@ def test_columns_warnings_notes_and_streams_are_in_the_pages_order(tmp_path):
     keys = [w.split('"')[1] for w, _, _ in loaded.warnings if " key " in w]
     assert keys[:4] == [ASTRAL, WIDE, "inbox", ASTRAL]
     check([p])
+
+
+# ---- international names: one rule in both readers, and ß is not ss ----
+
+NAME_KEYS = [
+    ("bücher.example", "xn--bcher-kva.example"),
+    ("BÜCHER.example", "xn--bcher-kva.example"),
+    # ß and final sigma are letters of their own (IDNA 2008, UTS 46 as browsers apply it)
+    ("straße.example", "xn--strae-oqa.example"),
+    ("strasse.example", "strasse.example"),
+    ("ς", "xn--3xa"),
+    ("σ", "xn--4xa"),
+    # A capital sigma is a small sigma wherever it stands
+    ("ΟΔΟΣ.example", "xn--" + "οδοσ".encode("punycode").decode() + ".example"),
+    # An empty label or one over 63 letters is converted like any other
+    ("bücher..example", "xn--bcher-kva..example"),
+    (".ö", ".xn--nda"),
+    ("ö.", "xn--nda."),
+    ("ü" * 70 + ".example", "xn--" + ("ü" * 70).encode("punycode").decode() + ".example"),
+    # Full-width letters are the plain ones
+    ("ｂücher.example", "xn--bcher-kva.example"),
+    ("例え.テスト", "xn--r8jz45g.xn--zckzah"),
+    ("пример.example", "xn--e1afmkfd.example"),
+    # A label that is already ASCII is left alone, whatever it looks like
+    ("xn--zz.bücher.1", "xn--zz.xn--bcher-kva.1"),
+    # Not only letters, digits, dots and hyphens: left as written
+    ("bü_cher.example", "bü_cher.example"),
+    ("bü cher.example", "bü cher.example"),
+]
+
+
+@pytest.mark.parametrize("name,key", NAME_KEYS)
+def test_name_key(name, key):
+    from aprf_reader.report import name_key
+    assert name_key(name) == key
+
+
+def test_sharp_s_and_ss_are_two_streams(tmp_path):
+    a = put(tmp_path / "a.json", rep(0, [{"classification": {"inbox": 100}}], dkim_domain="straße.example"))
+    b = put(tmp_path / "b.json", rep(0, [{"classification": {"inbox": 900}}], dkim_domain="strasse.example"))
+    c = put(tmp_path / "c.json", rep(1, dkim_domain="xn--strae-oqa.example"))
+    loaded = load([a, b, c])
+    assert len(loaded.reports) == 3 and not loaded.warnings
+    assert [(s.domain_key, len(s.by_day)) for s in streams(loaded.reports)] == [
+        ("strasse.example", 1), ("xn--strae-oqa.example", 2)]
+    check([a, b, c])
+
+
+@needs_node
+def test_name_keys_the_same_on_the_page(tmp_path):
+    paths = [put(tmp_path / f"{i:02}.json", rep(0, dkim_domain=name, source=f"P{i:02}"))
+             for i, (name, _) in enumerate(NAME_KEYS)]
+    assert [s["domain_key"] for s in json.loads(web("--json", paths))["streams"]] == [k for _, k in NAME_KEYS]
+    same(paths)
+
+
+@needs_node
+def test_generated_names_group_the_same_on_the_page(tmp_path):
+    """Labels drawn at random, with a fixed seed, from letters and digits of several scripts:
+    both readers must give the same domain_key."""
+    import random
+    rnd = random.Random(20261116)
+    pools = ["abcxyz019-", "äöüßéñçøå", "αβγσςΣΩ", "абвгдЖЯ", "日本語例え", "가나다", "ｱｲｳＡＢ１２", "\U00010400\U0001d7d8\U00020000", "אבגد"]
+    names = []
+    for _ in range(300):
+        labels = ["".join(rnd.choice(rnd.choice(pools)) for _ in range(rnd.randrange(1, 9))) for _ in range(rnd.randrange(1, 4))]
+        names.append(".".join(labels))
+    p = put(tmp_path / "g.json", [rep(0, dkim_domain=n, source=f"P{i:03}") for i, n in enumerate(names)])
+    same([p])

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -88,17 +89,33 @@ def name_order(name: str) -> bytes:
     return name.encode("utf-16-be", "surrogatepass")
 
 
+def _plain(name: str) -> bool:
+    """Only letters, digits, dots and hyphens (the page tests the same Unicode classes)."""
+    return all(c in ".-" or unicodedata.category(c)[0] in "LN" for c in name)
+
+
 def name_key(domain: str) -> str:
-    """DNS names compare without case, and bücher.example is xn--bcher-kva.example."""
+    """DNS names compare without case, and bücher.example is xn--bcher-kva.example.
+
+    The rule is spelled out here and in aprf.js nameKey, step for step, so the two cannot
+    differ: each character in lower case, NFKC, then every label that is not ASCII written as
+    xn-- and its Punycode (RFC 3492). That keeps ß and final sigma as letters of their own, as
+    IDNA 2008 and browsers (UTS 46, non-transitional) do, so straße.example is not
+    strasse.example. Python's idna codec is IDNA 2003 and folds them, and refuses an empty or
+    long label; a browser's URL parser reads some names as IPv4. Neither is used.
+    shortcut: this is not the whole of UTS 46 (no bidi or joiner checks); it only groups streams."""
     d = domain.lower()
-    # Only plain letters, digits, dots and hyphens; the web page converts the same set
-    # shortcut: Python uses IDNA 2003 and browsers UTS 46, which differ on a few letters such as ß
-    if d.isascii() or not all(c.isalnum() or c in ".-" for c in d):
+    if d.isascii() or not _plain(d):
         return d
-    try:
-        return d.encode("idna").decode("ascii")
-    except UnicodeError:
+    n = domain
+    # Twice, since NFKC can bring back a capital (a script H becomes H)
+    for _ in range(2):
+        # Character by character, so a capital sigma is a small sigma wherever it stands
+        n = unicodedata.normalize("NFKC", "".join(c.lower() for c in n))
+    if not _plain(n):
         return d
+    return ".".join(label if label.isascii() else "xn--" + label.encode("punycode").decode("ascii")
+                    for label in n.split("."))
 
 
 def _day(epoch: int) -> date:
