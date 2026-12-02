@@ -300,8 +300,165 @@
   }
   const isGzip = (b) => b.length > 1 && b[0] === 0x1f && b[1] === 0x8b;
 
+  const BAD_GZIP = 'not a readable gzip file';
+  const TOO_BIG_UNPACKED = 'larger than 10 MB unpacked';
+  const LEN_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+  const LEN_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+  const DIST_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+  const DIST_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+  const CODE_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+  // A canonical Huffman code from its code lengths: how many codes of each length, and the
+  // symbols in code order. A code that uses more than its bits allow is refused, and so is
+  // one that leaves some unused, as zlib refuses it: only a lone one-bit code may be
+  // incomplete, and never the code for the code lengths (codes true).
+  function huffman(lengths, codes) {
+    const count = new Uint16Array(16);
+    for (const l of lengths) count[l]++;
+    const offs = new Uint16Array(16);
+    let left = 1;
+    let longest = 0;
+    for (let len = 1; len <= 15; len++) {
+      left = left * 2 - count[len];
+      if (left < 0) throw new ReportError(BAD_GZIP);
+      if (count[len]) longest = len;
+      if (len < 15) offs[len + 1] = offs[len] + count[len];
+    }
+    if (left > 0 && longest && (codes || longest !== 1)) throw new ReportError(BAD_GZIP);
+    const symbol = new Uint16Array(lengths.length);
+    lengths.forEach((l, sym) => { if (l) symbol[offs[l]++] = sym; });
+    return { count, symbol };
+  }
+  let FIXED = null;
+  // One deflate stream (RFC 1951) starting at b[at]: { data, end }, end being the byte after
+  // it. The browser's DecompressionStream does not say where a stream ends and refuses any
+  // byte after it, so it cannot read a gzip file of several members or one padded with
+  // zeros, both of which Python reads. room is how many bytes it may unpack.
+  function inflate(b, at, room) {
+    const bad = () => new ReportError(BAD_GZIP);
+    let out = new Uint8Array(Math.min(room, Math.max(4096, (b.length - at) * 4)));
+    let n = 0;
+    const put = (byte) => {
+      if (n >= room) throw new ReportError(TOO_BIG_UNPACKED);
+      if (n === out.length) { const more = new Uint8Array(Math.min(room, out.length * 2)); more.set(out); out = more; }
+      out[n++] = byte;
+    };
+    let buf = 0;
+    let have = 0;
+    const bits = (need) => {
+      while (have < need) {
+        if (at >= b.length) throw bad();
+        buf |= b[at++] << have;
+        have += 8;
+      }
+      const v = buf & ((1 << need) - 1);
+      buf >>>= need;
+      have -= need;
+      return v;
+    };
+    const decode = (h) => {
+      let code = 0; let first = 0; let index = 0;
+      for (let len = 1; len <= 15; len++) {
+        code |= bits(1);
+        const count = h.count[len];
+        if (code - count < first) return h.symbol[index + (code - first)];
+        index += count;
+        first = (first + count) << 1;
+        code <<= 1;
+      }
+      throw bad();
+    };
+    for (let last = 0; !last;) {
+      last = bits(1);
+      const type = bits(2);
+      if (type === 0) {
+        // Stored: the rest of this byte is skipped, then a length and its complement
+        buf = 0; have = 0;
+        if (at + 4 > b.length) throw bad();
+        const len = b[at] | (b[at + 1] << 8);
+        if ((len ^ 0xffff) !== (b[at + 2] | (b[at + 3] << 8)) || at + 4 + len > b.length) throw bad();
+        at += 4;
+        for (let i = 0; i < len; i++) put(b[at++]);
+        continue;
+      }
+      if (type === 3) throw bad();
+      let lit; let dist;
+      if (type === 1) {
+        if (!FIXED) {
+          const l = new Uint8Array(288).fill(8, 0, 144).fill(9, 144, 256).fill(7, 256, 280).fill(8, 280);
+          // 32 distance codes fill the five bits; the last two are never valid (ds > 29 below)
+          FIXED = [huffman(l), huffman(new Uint8Array(32).fill(5))];
+        }
+        [lit, dist] = FIXED;
+      } else {
+        const nlen = bits(5) + 257; const ndist = bits(5) + 1; const ncode = bits(4) + 4;
+        if (nlen > 286 || ndist > 30) throw bad();
+        const cl = new Uint8Array(19);
+        for (let i = 0; i < ncode; i++) cl[CODE_ORDER[i]] = bits(3);
+        const clh = huffman(cl, true);
+        const lens = new Uint8Array(nlen + ndist);
+        for (let i = 0; i < lens.length;) {
+          const sym = decode(clh);
+          if (sym < 16) { lens[i++] = sym; continue; }
+          if (sym === 16 && !i) throw bad();
+          const prev = sym === 16 ? lens[i - 1] : 0;
+          let rep = sym === 16 ? 3 + bits(2) : sym === 17 ? 3 + bits(3) : 11 + bits(7);
+          if (i + rep > lens.length) throw bad();
+          while (rep--) lens[i++] = prev;
+        }
+        if (!lens[256]) throw bad();
+        lit = huffman(lens.subarray(0, nlen));
+        dist = huffman(lens.subarray(nlen));
+      }
+      for (;;) {
+        const sym = decode(lit);
+        if (sym < 256) { put(sym); continue; }
+        if (sym === 256) break;
+        if (sym > 285) throw bad();
+        const len = LEN_BASE[sym - 257] + bits(LEN_EXTRA[sym - 257]);
+        const ds = decode(dist);
+        if (ds > 29) throw bad();
+        const back = DIST_BASE[ds] + bits(DIST_EXTRA[ds]);
+        if (back > n) throw bad();
+        for (let i = 0; i < len; i++) put(out[n - back]);
+      }
+    }
+    return { data: out.subarray(0, n), end: at };
+  }
+
+  // A gzip file as Python's gzip module reads it (RFC 1952): one member after another, each
+  // with its checksum and length checked, and zero bytes after a member skipped as padding
+  function gunzipMembers(b) {
+    const bad = () => new ReportError(BAD_GZIP);
+    const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    const parts = [];
+    let size = 0;
+    for (let at = 0; at < b.length;) {
+      if (at + 10 > b.length || b[at] !== 0x1f || b[at + 1] !== 0x8b || b[at + 2] !== 8) throw bad();
+      const flags = b[at + 3];
+      at += 10;
+      // Extra field, file name, comment, header checksum
+      if (flags & 4) { if (at + 2 > b.length) throw bad(); at += 2 + view.getUint16(at, true); }
+      for (const flag of [8, 16]) if (flags & flag) { at = b.indexOf(0, at) + 1; if (!at) throw bad(); }
+      if (flags & 2) at += 2;
+      const member = inflate(b, at, MAX_BYTES - size);
+      at = member.end;
+      if (at + 8 > b.length || view.getUint32(at, true) !== crc32(member.data) || view.getUint32(at + 4, true) !== member.data.length) throw bad();
+      at += 8;
+      parts.push(member.data);
+      size += member.data.length;
+      while (at < b.length && b[at] === 0) at++;
+    }
+    if (parts.length === 1) return parts[0];
+    const out = new Uint8Array(size);
+    let to = 0;
+    for (const p of parts) { out.set(p, to); to += p.length; }
+    return out;
+  }
+
+  // Without a format, a gzip file; with 'deflate-raw', one zip member
   async function gunzip(bytes, format) {
-    const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format || 'gzip')).getReader();
+    if (!format) return gunzipMembers(bytes);
+    const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format)).getReader();
     const chunks = [];
     let size = 0;
     try {
@@ -309,12 +466,12 @@
         const { done, value } = await reader.read();
         if (done) break;
         size += value.length;
-        if (size > MAX_BYTES) throw new ReportError('larger than 10 MB unpacked');
+        if (size > MAX_BYTES) throw new ReportError(TOO_BIG_UNPACKED);
         chunks.push(value);
       }
     } catch (e) {
       reader.cancel().catch(() => {});
-      throw e instanceof ReportError ? e : new ReportError('not a readable gzip file');
+      throw e instanceof ReportError ? e : new ReportError(BAD_GZIP);
     }
     const out = new Uint8Array(size);
     let at = 0;

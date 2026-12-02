@@ -66,8 +66,12 @@ def _is_mbox(path: Path) -> bool:
 
 
 def _gunzip(data: bytes) -> bytes:
-    with gzip.GzipFile(fileobj=io.BytesIO(data)) as g:
-        out = g.read(MAX_BYTES + 1)
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(data)) as g:
+            out = g.read(MAX_BYTES + 1)
+    # OSError covers gzip.BadGzipFile. The reason is the reader's own, as the page gives it
+    except (OSError, EOFError, zlib.error):
+        raise ReportError("not a readable gzip file") from None
     if len(out) > MAX_BYTES:
         raise ReportError("larger than 10 MB unpacked")
     return out
