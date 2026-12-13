@@ -88,6 +88,12 @@ def pairs(found):
     return [(link["text"], link["attrs"].get("href")) for link in found]
 
 
+def test_the_logo_goes_to_dns_audit_wherever_the_page_is_served():
+    # href="/" is this page on aprf.dns-audit.com and the disk root from a file.
+    assert '<a href="https://dns-audit.com/" class="logo">' in PAGE
+    assert 'href="/"' not in PAGE
+
+
 def test_header_nav_is_the_canonical_list():
     assert pairs(links().nav) == NAV
 
