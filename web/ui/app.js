@@ -311,9 +311,12 @@
       h('span', {}, APRF.plural(st.days.length, 'report')),
       st.missing ? h('span', { class: 'gapcount' }, APRF.plural(st.missing, 'day') + ' with no report') : null,
     ];
-    const changes = st.changeList.length
-      ? h('ul', { class: 'changes' }, st.changeList.map((c) => h('li', {}, h('span', { class: 'chip look' }, icon(ICON.look), 'Look'),
-          h('span', {}, h('b', {}, c.name[0].toUpperCase() + c.name.slice(1) + ' ' + c.verb), ' from ' + APRF.fmt(c.from) + ' on ' + when(c.prev) + ' to ' + APRF.fmt(c.to) + ' on ' + when(c.day, true) + '.'))))
+    const look = (bold, rest) => h('li', {}, h('span', { class: 'chip look' }, icon(ICON.look), 'Look'), h('span', {}, h('b', {}, bold), rest));
+    const cap = (name) => name[0].toUpperCase() + name.slice(1);
+    const changes = st.changeList.length || st.weekList.length
+      ? h('ul', { class: 'changes' },
+          st.changeList.map((c) => look(cap(c.name) + ' ' + c.verb, ' from ' + APRF.fmt(c.from) + ' on ' + when(c.prev) + ' to ' + APRF.fmt(c.to) + ' on ' + when(c.day, true) + '.')),
+          st.weekList.map((c) => look(cap(c.name) + ' ran ' + c.way, ' over the 7 days to ' + when(c.day, true) + ' than the 7 days before: the median day was ' + APRF.fmt(c.to) + ', against ' + APRF.fmt(c.from) + '.')))
       // No changes is only steady when something was compared
       : st.notCompared ? h('ul', { class: 'changes' }, h('li', {}, h('span', { class: 'chip none' }, icon(ICON.none), 'Not checked'), h('span', {}, st.notCompared)))
       : h('ul', { class: 'changes' }, h('li', {}, h('span', { class: 'chip ok' }, icon(ICON.ok), 'Steady'), h('span', {}, 'No big day-to-day moves in inbox, unwanted, or negative counts.')));

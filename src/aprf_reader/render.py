@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import math
 import re
 from datetime import date, timedelta
 
@@ -87,8 +88,8 @@ def to_markdown(loaded: Loaded) -> str:
             else:
                 lines.append(f"| {row.day} | {_md(row.segment)} | " + " | ".join(_n(v) for v in row.values) + " |")
         lines.append("")
-        if s.changes:
-            lines += ["Changes worth a look:", ""] + [f"- {_md(c)}" for c in s.changes] + [""]
+        if s.changes or s.weeks:
+            lines += ["Changes worth a look:", ""] + [f"- {_md(c)}" for c in s.changes + s.weeks] + [""]
         if s.notes:
             lines += [f"- {_md(n)}" for n in s.notes] + [""]
     if loaded.warnings:
@@ -99,6 +100,12 @@ def to_markdown(loaded: Loaded) -> str:
         lines += [copies_line(loaded.copies), ""]
     lines.append(f"Read by aprf-reader {__version__} against {DRAFT}.")
     return "\n".join(lines) + "\n"
+
+
+def _tenth(v: float) -> str:
+    """One decimal, a half rounded up. Python's format and JavaScript's toFixed disagree on a
+    half (12.25 is 12.2 to one and 12.3 to the other), so both sides round this way."""
+    return f"{math.floor(v * 10 + 0.5) / 10:.1f}"
 
 
 def _spark(points: list[tuple[int, int]], span: int) -> str:
@@ -112,7 +119,7 @@ def _spark(points: list[tuple[int, int]], span: int) -> str:
     path, prev = [], None
     for x, v in points:
         cmd = "L" if prev is not None and x - prev == 1 else "M"
-        path.append(f"{cmd}{x * step:.1f},{h - 1 - (v / top) * (h - 2):.1f}")
+        path.append(f"{cmd}{_tenth(x * step)},{_tenth(h - 1 - (v / top) * (h - 2))}")
         prev = x
     return (f'<svg class="spark" viewBox="-1 0 {w + 2} {h}" width="{w}" height="{h}" aria-hidden="true">'
             f'<path d="{" ".join(path)}" fill="none" stroke="currentColor" stroke-width="1.5" '
@@ -159,8 +166,8 @@ def to_html(loaded: Loaded) -> str:
             else:
                 parts.append(f"<tr><td>{row.day}<td>{e(row.segment)}" + "".join(f"<td>{_n(v)}" for v in row.values))
         parts.append("</tbody></table></div>")
-        if s.changes:
-            parts.append("<p>Changes worth a look:</p><ul>" + "".join(f"<li>{e(c)}" for c in s.changes) + "</ul>")
+        if s.changes or s.weeks:
+            parts.append("<p>Changes worth a look:</p><ul>" + "".join(f"<li>{e(c)}" for c in s.changes + s.weeks) + "</ul>")
         if s.notes:
             parts.append("<ul>" + "".join(f"<li>{e(n)}" for n in s.notes) + "</ul>")
     if loaded.warnings:
@@ -272,10 +279,10 @@ def to_terminal(loaded: Loaded, color: bool = True, width: int = 100, plain: boo
         for name, t, l, r in zip(names, trends, latest, ranges):
             out.append(f"  {name:<{nw}}  {st.bold(f'{l:>{lw}}')}  {r:<{rw}}  {_trend(t)}")
         out.append("")
-        if s.changes:
+        if s.changes or s.weeks:
             out.append(st.bold("  Changes worth a look"))
             out += [f"  {st.warn('!')} " + re.sub(r"(\d{4})-(\d\d)-(\d\d)", lambda m: _date(date.fromisoformat(m[0])), clean(c))
-                    for c in s.changes]
+                    for c in s.changes + s.weeks]
         elif s.not_compared:
             # No changes because nothing could be compared is not an all-clear
             out += [st.dim(line) for line in _wrap(s.not_compared, width - 4, f"  {dot} ")]

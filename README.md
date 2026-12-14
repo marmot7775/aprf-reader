@@ -13,7 +13,7 @@ Two ways to use it, with the same results:
   paste your reports on the page.
 - **On the command line:** `pipx install aprf-reader`.
 
-**Status: 0.6, beta.** Reads reports in the format of draft-ietf-mailmaint-aprf-01.
+**Status: 0.7, beta.** Reads reports in the format of draft-ietf-mailmaint-aprf-01.
 
 ## What APRF is
 
@@ -84,7 +84,12 @@ least doubled, or inbox mail fell by half, against the report before, and the
 count moved by at least two of the stream's steps, or by 200, whichever is
 smaller. The step is the largest number every count in the stream is a
 multiple of: 100 for Comcast, 1 for a provider that sends exact counts. A move
-of one step is left out as rounding. With one report, or no inbox, unwanted or
+of one step is left out as rounding. A slow climb never doubles overnight, so
+the last 7 days are also held against the 7 before: the reader speaks up when
+the median day of unwanted mail or negative reactions is half again as high,
+or the median day of inbox mail a third lower, and moved by the same least
+amount. Each week needs four days that carry the count, and the median of an
+even number of days is the lower middle one. With one report, or no inbox, unwanted or
 negative count on two reports in a row, nothing was compared, and the reader
 says so rather than calling the stream steady.
 A change in the report's `version` field is called out, since the draft uses it
