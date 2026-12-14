@@ -112,3 +112,28 @@ test('the page sends one visit note and one note per read, to dns-audit.com only
   assert.deepEqual(p.sent.map((s) => s.body.status), [undefined, 'ok', 'none']);
   assert.ok(!/secret|Hidden/.test(JSON.stringify(p.sent)));
 });
+
+test('the unwanted share gets its own tile, a range for bucketed counts', async () => {
+  const p = page();
+  await p.paste(JSON.stringify([rep(0, [{ classification: { inbox: 10000, unwanted: 500 } }]), rep(1, [{ classification: { inbox: 10000, unwanted: 1100 } }])]));
+  // After the placement counts
+  assert.deepEqual(charts(p).map((f) => f.kids[0].textContent), ['inbox', 'unwanted', 'unwanted share']);
+  const share = byName(p, 'unwanted share');
+  assert.equal(share.kids[1].textContent, '9.0 to 10.0% on Oct 2');
+  assert.equal(share.kids[2].textContent, 'Unwanted, of inbox plus unwanted. All days 3.8 to 10.0%');
+  const svg = share.all((el) => el.tagName === 'svg')[0];
+  assert.match(svg.attrs['aria-label'], /Latest 9\.0 to 10\.0% on Oct 2, 2026\. Over all days, 3\.8 to 10\.0%\.$/);
+  // One band over the two days: high edge left to right, then low edge back
+  const bands = svg.all((el) => el.attrs.class === 'band');
+  assert.equal(bands.length, 1);
+  assert.equal(bands[0].attrs.points.split(' ').length, 4);
+  // The daily table carries the share beside the counts
+  const cells = p.$('results').all((el) => el.tagName === 'td').map((el) => el.textContent);
+  assert.ok(cells.includes('3.8 to 4.9%') && cells.includes('9.0 to 10.0%'));
+});
+
+test('no share tile without both an inbox and an unwanted count', async () => {
+  const p = page();
+  await p.paste(JSON.stringify([rep(0, [{ classification: { inbox: 700 } }])]));
+  assert.deepEqual(charts(p).map((f) => f.kids[0].textContent), ['inbox']);
+});

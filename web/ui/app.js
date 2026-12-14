@@ -301,10 +301,69 @@
       svg, tip, said);
   }
 
+  // The unwanted share per day as a band from its low to its high: buckets leave a range, and
+  // a line would claim a figure nobody has. Exact counts draw as a line, the band closed up.
+  function shareChart(stream) {
+    const pts = stream.shareTrend;
+    const head = h('p', { class: 'name' }, APRF.SHARE);
+    if (!pts.length) return h('figure', { class: 'chart', style: 'margin:0' }, head, h('p', { class: 'sub' }, 'No day has both an inbox and an unwanted count from every segment, so there is no share to show.'));
+    const oneDay = stream.first === stream.last;
+    const span = Math.max(1, APRF.dayOffset(stream.first, stream.last));
+    const W = 300; const H = 120; const L = 34; const R = 8; const T = 8; const B = 20;
+    // Tenths of a percent; the axis tops out at a round percent at or above the highest high
+    const most = Math.max(...pts.map((p) => p[1][1]));
+    const top = [10, 20, 50, 100, 200, 500, 1000].find((v) => v >= most);
+    const x = (d) => L + (oneDay ? (W - L - R) / 2 : (d / span) * (W - L - R));
+    const y = (v) => T + (1 - v / top) * (H - T - B);
+    const svg = s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img' });
+    const [lastX, last] = pts[pts.length - 1];
+    const latestDay = APRF.addDays(stream.first, lastX);
+    const stopped = latestDay !== stream.last;
+    const all = [Math.min(...pts.map((p) => p[1][0])), most];
+    svg.setAttribute('aria-label', 'Unwanted mail as a share of inbox plus unwanted, per day from ' + range(stream.first, stream.last) + '. ' + (stopped ? 'Last reported ' : 'Latest ') + APRF.shareText(last) + ' on ' + when(latestDay, true) + (pts.length > 1 ? '. Over all days, ' + APRF.shareText(all) + '.' : '.'));
+    for (const v of [0, top / 2, top]) {
+      svg.append(s('line', { class: 'grid', x1: L, x2: W - R, y1: y(v), y2: y(v) }));
+      const label = s('text', { class: 'axis', x: L - 6, y: y(v) + 3, 'text-anchor': 'end' });
+      label.textContent = (v / 10) + '%';
+      svg.append(label);
+    }
+    // One band per run of days in a row; a day by itself also gets a dot, or it would not show
+    let run = [];
+    const flush = () => {
+      if (!run.length) return;
+      const edge = (list, i) => list.map(([dx, v]) => x(dx).toFixed(1) + ',' + y(v[i]).toFixed(1));
+      svg.append(s('polygon', { class: 'band', points: edge(run, 1).concat(edge([...run].reverse(), 0)).join(' ') }));
+      if (run.length === 1) svg.append(s('circle', { class: 'dot', cx: x(run[0][0]), cy: y((run[0][1][0] + run[0][1][1]) / 2), r: 3.5 }));
+      run = [];
+    };
+    pts.forEach((p, i) => {
+      if (i && p[0] - pts[i - 1][0] > 1) {
+        flush();
+        svg.append(s('rect', { class: 'gapband', x: x(pts[i - 1][0] + 0.5), y: T, width: Math.max(1, x(p[0] - 0.5) - x(pts[i - 1][0] + 0.5)), height: H - T - B }));
+      }
+      run.push(p);
+    });
+    flush();
+    for (const [label, anchor, at] of [[when(stream.first), 'start', L], [when(stream.last), 'end', W - R]]) {
+      if (oneDay && anchor === 'end') continue;
+      const text = s('text', { class: 'axis', x: oneDay ? W / 2 : at, y: H - 5, 'text-anchor': oneDay ? 'middle' : anchor });
+      text.textContent = label;
+      svg.append(text);
+    }
+    const sub = 'Unwanted, of inbox plus unwanted' + (pts.length > 1 ? '. All days ' + APRF.shareText(all) : '');
+    return h('figure', { class: 'chart', style: 'margin:0' },
+      head,
+      h('p', { class: 'latest' }, APRF.shareText(last), ' ', h('small', {}, (stopped ? 'last reported ' : 'on ') + when(latestDay))),
+      h('p', { class: 'sub' }, sub),
+      svg);
+  }
+
   // ---- results ----
 
   function streamCard(st) {
-    const cols = st.columns.map(([, k]) => k);
+    const cols = APRF.headers(st);
+    const charts = st.columns.map((_, i) => chart(st, i));
+    if (st.shareCols) charts.splice(st.shareAt, 0, shareChart(st));
     const meta = [
       h('span', {}, st.source),
       h('span', {}, range(st.first, st.last)),
@@ -321,12 +380,12 @@
       h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Day'), h('th', { scope: 'col' }, 'Segment'), cols.map((c) => h('th', { scope: 'col' }, c)))),
       h('tbody', {}, st.rows.map((row) => row.segment === null
         ? h('tr', { class: 'gaprow' }, h('td', {}, APRF.rowDay(row)), h('td', { colspan: cols.length + 1 }, 'no report'))
-        : h('tr', {}, h('td', {}, row.day), h('td', {}, row.segment), row.values.map((v) => h('td', {}, v === null ? '' : APRF.fmt(v)))))));
+        : h('tr', {}, h('td', {}, row.day), h('td', {}, row.segment), APRF.cells(st, row).map((c) => h('td', {}, c))))));
     return h('article', { class: 'card stream results-enter' },
       h('div', { class: 'stream-head' },
         h('h3', {}, st.heading, ' ', h('span', { class: 'sel' }, 'selector ' + st.selector)),
         h('p', { class: 'meta' }, meta)),
-      h('div', { class: 'charts' }, cols.map((_, i) => chart(st, i))),
+      h('div', { class: 'charts' }, charts),
       h('div', {}, h('p', { class: 'eyebrow', style: 'margin-bottom:8px' }, 'Changes worth a look'), changes),
       st.notes.length ? h('ul', { class: 'notes' }, st.notes.map((t) => h('li', {}, t))) : null,
       h('details', { class: 'table', open: st.rows.length <= 14 }, h('summary', {}, 'Daily table, ' + APRF.plural(st.rows.length, 'row')), h('div', { class: 'tablewrap' }, table)));
