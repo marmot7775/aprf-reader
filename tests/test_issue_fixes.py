@@ -306,7 +306,7 @@ def test_line_breaks_in_provider_text_stay_in_one_row(tmp_path):
     md = to_markdown(read(p))
     assert not re.search(r"[\r  ]", md)
     row = [line for line in md.split("\n") if line.startswith("| 2026-10-01 |")]
-    assert len(row) == 1 and row[0].endswith("| 100 | 5,000 |")
+    assert len(row) == 1 and row[0].endswith("| 100 | 5,000 | 98.0 to 100.0% |")
     same([p])
 
 

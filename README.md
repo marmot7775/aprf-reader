@@ -13,7 +13,7 @@ Two ways to use it, with the same results:
   paste your reports on the page.
 - **On the command line:** `pipx install aprf-reader`.
 
-**Status: 0.7, beta.** Reads reports in the format of draft-ietf-mailmaint-aprf-01.
+**Status: 0.8, beta.** Reads reports in the format of draft-ietf-mailmaint-aprf-01.
 
 ## What APRF is
 
@@ -92,6 +92,22 @@ amount. Each week needs four days that carry the count, and the median of an
 even number of days is the lower middle one. With one report, or no inbox, unwanted or
 negative count on two reports in a row, nothing was compared, and the reader
 says so rather than calling the stream steady.
+Where a stream has both an inbox and an unwanted count, the reader adds the
+unwanted share: unwanted as a part of inbox plus unwanted, per segment and day
+in the tables, and per day as a trend. A bucketed count is its bucket's upper
+bound, so the share is a range: every share the counts allow, the low end
+rounded down and the high end up. In steps of 100, inbox 10,000 and unwanted
+500 stand for 9,901 to 10,000 and 401 to 500, so the share is 3.8 to 4.9%. A
+small sender's range is wide, because the buckets hide more of a small count.
+Exact counts give one figure. The bucket size is taken to be the stream's
+step, as above; that is the real size or a multiple of it, so the range is
+never too narrow, unless a provider uses larger buckets for larger counts. A
+count of 0 is read as none. Other placement counts, such as a provider's own
+`promotional`, are left out of the share, and engagement counts get none:
+they count actions taken that day on mail from any day. `--json` carries the
+share per day as `unwanted_share`, with `low` and `high` in percent, and the
+step as `step`.
+
 A change in the report's `version` field is called out, since the draft uses it
 to mark a change in what a category counts. A version that goes missing, or
 first appears, is noted as that and not as a change.
@@ -106,6 +122,8 @@ first appears, is noted as that and not as a change.
 - Treat the counts as what the draft lets them be: often rounded into
   buckets whose size each provider picks (Comcast's are steps of 100), so
   they are a signal, not exact rates.
+- Give the unwanted share, unwanted as a part of inbox plus unwanted, as the
+  range those buckets allow, and as one figure when the counts are exact.
 - Write a Markdown summary and a single self-contained HTML page you can open
   or share. The command line tool sends nothing anywhere; with `--imap` it
   only talks to the mail server you name.

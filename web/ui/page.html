@@ -222,6 +222,7 @@ button { font: inherit; cursor: pointer; }
 .chart .grid { stroke: var(--border); stroke-width: 1; }
 .chart .line { fill: none; stroke: var(--primary); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .chart .area { fill: var(--primary-subtle); }
+.chart .band { fill: var(--primary-subtle); stroke: var(--primary); stroke-width: 1.5; stroke-linejoin: round; }
 .chart .gapband { fill: var(--gap-fill); }
 .chart .flag { fill: var(--surface); stroke: var(--caveat); stroke-width: 2; }
 .chart .dot { fill: var(--primary); stroke: var(--raised); stroke-width: 2; }
@@ -261,7 +262,7 @@ tr:last-child td { border-bottom: 0; }
 .cli { font-family: var(--font-mono); font-size: var(--font-sm); background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; overflow-x: auto; white-space: pre; margin: 0 0 12px; color: var(--text); }
 
 @media (forced-colors: active) {
-  .chart .line { stroke: CanvasText; } .chart .flag { stroke: Highlight; }
+  .chart .line, .chart .band { stroke: CanvasText; } .chart .flag { stroke: Highlight; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .results-enter { animation: rise 0.25s ease-out; }
@@ -336,7 +337,7 @@ tr:last-child td { border-bottom: 0; }
     <h2>Questions</h2>
     <div class="faq">
       <details><summary>What is APRF?</summary><p>Aggregate Performance Reporting is a draft standard from the IETF's Mail Maintenance working group. A mailbox provider sends you a daily summary of how its users received mail signed with your domain: how much went to the inbox, how much it treated as unwanted, and how people reacted. Comcast sends reports today as a beta. <a href="https://dns-audit.com/articles/aprf">Read the plain-language introduction</a>.</p></details>
-      <details><summary>Why are there no percentages?</summary><p>The draft suggests providers round counts into buckets and leaves the bucket size to each of them. A bucketed count is the bucket's ceiling, not an exact figure: Comcast's counts come in steps of 100, and 700 means up to 700. Placement counts mail received that day, while engagement counts actions taken that day on mail from any day. Dividing one by another gives a ratio nobody measured, so this page shows the counts and how they move.</p></details>
+      <details><summary>Why is the unwanted share a range?</summary><p>The draft suggests providers round counts into buckets and leaves the bucket size to each of them. A bucketed count is the bucket's ceiling, not an exact figure: Comcast's counts come in steps of 100, and 700 means 601 to 700. So unwanted mail as a share of inbox plus unwanted cannot be one number. The page gives every share the counts allow: inbox 10,000 and unwanted 500 is 3.8 to 4.9%. A small sender gets a wide range, because the buckets hide more of a small count, and a provider that sends exact counts gets one figure. The page takes the bucket size to be the largest step all of a stream's counts fit, and takes 0 to mean none. Engagement is left as counts: it counts actions taken that day on mail from any day, so dividing it by that day's mail gives a ratio nobody measured.</p></details>
       <details><summary>What does unwanted mean?</summary><p>Mail the provider put somewhere other than the inbox, usually the spam folder. Each provider decides what it counts. When a report's version number changes, the page says so, because the provider may have changed what a category means.</p></details>
       <details><summary>What is a change worth a look?</summary><p>A day when unwanted mail or negative reactions at least doubled, or when inbox mail fell by half, compared with the report before, and moved by at least two of the steps the counts come in, or by 200, whichever is smaller. Comcast's counts come in steps of 100, so for Comcast that is 200. Smaller moves are within the rounding, so they are left out. A slow climb never doubles overnight, so the last 7 days are also held against the 7 before: the page speaks up when the median day of unwanted mail or negative reactions is half again as high, or the median day of inbox mail a third lower, and moved by the same least amount. Each week needs four days that carry the count. With one report, or no inbox, unwanted or negative count on two reports in a row, there is nothing to compare, and the page says so instead of calling it steady.</p></details>
       <details><summary>What do the warnings and skips mean?</summary><p>Every report is checked against the draft, and every message names the section. A report the page cannot trust is skipped: not valid JSON, missing header fields, or not exactly one UTC day as section 5.1 requires. A report that departs from the draft in a smaller way is read with a warning, such as an attachment name that does not follow section 8. If the same provider sends the same day twice, the later copy replaces the earlier one with a warning, as section 8.2 of the draft says. Copy for a draft review copies the list as text.</p></details>

@@ -27,6 +27,18 @@ NOTHING_COMPARED = ("Nothing to compare: no two reports in a row carry an inbox,
                     "or negative count.")
 # The row for a report day whose body has no segments
 NO_COUNTS_ROW = "no counts"
+# The column worked out from two placement counts: unwanted as a part of inbox plus unwanted
+SHARE = "unwanted share"
+
+
+def share_text(share: tuple[int, int] | None) -> str:
+    """A share as text: "4.8%" when it is known, "3.9 to 4.8%" when buckets leave a range."""
+    if share is None:
+        return ""
+    lo, hi = share
+    if lo == hi:
+        return f"{lo // 10}%" if lo % 10 == 0 else f"{lo // 10}.{lo % 10}%"
+    return f"{lo // 10}.{lo % 10} to {hi // 10}.{hi % 10}%"
 
 
 @dataclass(frozen=True)
@@ -94,8 +106,8 @@ class Stream:
             prev = d
         return out
 
-    def _series(self, col: int) -> list[tuple[int, int | None]]:
-        """(day offset from first, sum across segments) for each report day; None for a
+    def _day_values(self, col: int) -> list[tuple[int, list[int] | None]]:
+        """(day offset from first, each segment's count) for each report day; None for a
         day whose segments do not carry this count, which is missing, not zero. So is a day
         when a segment leaves out a count it carries on another day: the sum of the rest is
         not the day's count. A segment that never carries the count, or is not in the day's
@@ -106,8 +118,13 @@ class Stream:
         for d, r in sorted(self.by_day.items()):
             have = [getattr(s, a)[k] for s in r.segments if k in getattr(s, a)]
             partial = any(k not in getattr(s, a) and s.path in carriers for s in r.segments)
-            out.append(((d - self.first).days, sum(have) if have and not partial else None))
+            out.append(((d - self.first).days, have if have and not partial else None))
         return out
+
+    def _series(self, col: int) -> list[tuple[int, int | None]]:
+        """(day offset from first, sum across segments) for each report day; None for a day
+        that does not carry the count (_day_values)."""
+        return [(x, None if have is None else sum(have)) for x, have in self._day_values(col)]
 
     def trend(self, col: int) -> list[tuple[int, int]]:
         """The series without its missing days. A skipped day leaves a gap in the line."""
@@ -124,6 +141,61 @@ class Stream:
     def min_move(self) -> int:
         """A move of one step is rounding, so a change must be two steps, up to 200."""
         return min(MIN_MOVE, 2 * self.step) if self.step else MIN_MOVE
+
+    @cached_property
+    def share_cols(self) -> tuple[int, int] | None:
+        """The inbox and unwanted placement columns, or None when the stream lacks either."""
+        at = {k: i for i, (a, k) in enumerate(self.columns) if a == "classification"}
+        return (at["inbox"], at["unwanted"]) if "inbox" in at and "unwanted" in at else None
+
+    @cached_property
+    def share_at(self) -> int:
+        """Where the share column goes: after the placement counts, before engagement."""
+        return sum(a == "classification" for a, _ in self.columns)
+
+    def _low(self, n: int) -> int:
+        """The least a count can stand for. A bucketed count is its bucket's upper bound
+        (section 6), so 700 in steps of 100 is 601 to 700, and 0 is 0."""
+        return n if self.step <= 1 else max(0, n - self.step + 1)
+
+    def share(self, unwanted: list[int], inbox: list[int]) -> tuple[int, int] | None:
+        """Unwanted as a part of inbox plus unwanted, as (low, high) in tenths of a percent:
+        every share the buckets allow, low rounded down and high rounded up. Each list is
+        one count per segment, since each segment's count is rounded by itself. None when
+        both are zero. The step is the largest the counts allow (step), which is the real
+        bucket size or a multiple of it, so the range is never too narrow for one bucket
+        size; a provider that uses larger buckets for larger counts is not allowed for."""
+        u, i = sum(unwanted), sum(inbox)
+        if u + i == 0:
+            return None
+        ul, il = sum(map(self._low, unwanted)), sum(map(self._low, inbox))
+        if (ul, il) == (u, i):
+            # Exact counts: one figure, rounded to the nearest tenth
+            t = (2000 * u + u + i) // (2 * (u + i))
+            return t, t
+        return 1000 * ul // (ul + i), -(-1000 * u // (u + il))
+
+    def row_share(self, row: Row) -> tuple[int, int] | None:
+        """One segment's share on one day; None when the row lacks either count."""
+        if self.share_cols is None or not row.values:
+            return None
+        i, u = (row.values[c] for c in self.share_cols)
+        return None if i is None or u is None else self.share([u], [i])
+
+    @cached_property
+    def share_series(self) -> list[tuple[int, tuple[int, int] | None]]:
+        """(day offset from first, the day's share) for each report day; None for a day
+        without a whole inbox count or a whole unwanted count (_day_values)."""
+        if self.share_cols is None:
+            return []
+        inbox, unwanted = (self._day_values(c) for c in self.share_cols)
+        return [(x, None if i is None or u is None else self.share(u, i))
+                for (x, i), (_, u) in zip(inbox, unwanted)]
+
+    @cached_property
+    def share_trend(self) -> list[tuple[int, tuple[int, int]]]:
+        """The share series without the days that have none."""
+        return [(x, v) for x, v in self.share_series if v is not None]
 
     @cached_property
     def not_compared(self) -> str | None:
@@ -251,6 +323,9 @@ def to_dict(loaded) -> dict:
             "days": [{"day": str(d), "version": r.version, "segments": [
                 {"segment": list(seg.path), "classification": seg.classification, "engagement": seg.engagement}
                 for seg in r.segments]} for d, r in sorted(s.by_day.items())],
+            "step": s.step,
+            "unwanted_share": [{"day": str(s.first + timedelta(x)), "low": lo / 10, "high": hi / 10}
+                               for x, (lo, hi) in s.share_trend],
             "changes": s.changes, "week_on_week": s.weeks, "not_compared": s.not_compared, "notes": s.notes,
         } for s in streams(reports)],
         "skipped": [{"where": w, "reason": r} for w, r in skipped],

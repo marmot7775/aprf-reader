@@ -189,7 +189,7 @@ def test_cli(tmp_path, capsys):
     assert main([str(FIX), "--html", str(out)]) == 0
     stdout = capsys.readouterr().out
     assert "Receiver MBP, Inc.: example.com, selector selector1" in stdout
-    assert "| 2024-02-29 | Seg1 / Seg2 / Seg3 | 10,000 | 500 | 300 | 50 | 200 |" in stdout
+    assert "| 2024-02-29 | Seg1 / Seg2 / Seg3 | 10,000 | 500 | 4.6 to 4.8% | 300 | 50 | 200 |" in stdout
     assert out.read_text().startswith("<!doctype html>")
     (tmp_path / "empty").mkdir()
     assert main([str(tmp_path / "empty")]) == 1
