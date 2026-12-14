@@ -33,8 +33,21 @@
   const NO_COUNTS_ROW = 'no counts';
   const CAVEAT = "Providers may round counts into buckets of a size they choose (Comcast's are steps of 100). " +
     "A bucketed count is the bucket's upper bound: a ceiling, not an exact figure. " +
+    'So the unwanted share, unwanted as a part of inbox plus unwanted, is given as a range: ' +
+    'every share the buckets allow. ' +
     'Placement counts mail received that day; engagement counts actions taken that day on mail ' +
-    'from any day. Dividing one count by another gives a ratio nobody measured.';
+    'from any day, so dividing an engagement count by a placement count gives a ratio nobody measured.';
+  // The column worked out from two placement counts (summary.py SHARE)
+  const SHARE = 'unwanted share';
+  // A share as text: "4.8%" when it is known, "3.9 to 4.8%" when buckets leave a range.
+  // A share is [low, high] in tenths of a percent, or null.
+  const tenths = (t) => Math.floor(t / 10) + '.' + (t % 10);
+  function shareText(share) {
+    if (share === null) return '';
+    const [lo, hi] = share;
+    if (lo === hi) return (lo % 10 === 0 ? String(lo / 10) : tenths(lo)) + '%';
+    return tenths(lo) + ' to ' + tenths(hi) + '%';
+  }
 
   class ReportError extends Error {}
   // A report nests about four levels deep. Deeper than this is refused (report.py MAX_DEPTH), so a
@@ -972,20 +985,23 @@
     // segments do not carry the count, which is missing, not zero. So is a day when a segment
     // leaves out a count it carries on another day: the sum of the rest is not the day's count.
     // A segment that never carries the count, or is not in the day's report, does not do that.
-    const seriesOf = [];
-    const series = (col) => {
-      if (seriesOf[col]) return seriesOf[col];
+    // dayValues is each segment's count for the day, or null; series is their sum
+    const valuesOf = [];
+    const dayValues = (col) => {
+      if (valuesOf[col]) return valuesOf[col];
       const [a, k] = s.columns[col];
       const has = (seg) => Object.hasOwn(seg[a], k);
       const carriers = new Set();
       for (const r of byDay.values()) for (const seg of r.segments) if (has(seg)) carriers.add(JSON.stringify(seg.path));
-      return (seriesOf[col] = days.map((d) => {
+      return (valuesOf[col] = days.map((d) => {
         const segs = byDay.get(d).segments;
         const have = segs.filter(has).map((seg) => seg[a][k]);
         const partial = segs.some((seg) => !has(seg) && carriers.has(JSON.stringify(seg.path)));
-        return [between(s.first, d), have.length && !partial ? have.reduce((t, v) => t + v, 0) : null];
+        return [between(s.first, d), have.length && !partial ? have : null];
       }));
     };
+    const seriesOf = [];
+    const series = (col) => seriesOf[col] || (seriesOf[col] = dayValues(col).map(([x, have]) => [x, have === null ? null : have.reduce((t, v) => t + v, 0)]));
     // The series without its missing days; a skipped day leaves a gap in the line
     s.trend = (col) => series(col).filter((p) => p[1] !== null);
     // The whole series, missing days as null, for a view that tells "no count" from "no report"
@@ -996,6 +1012,44 @@
     let step = 0;
     for (const r of byDay.values()) for (const g of r.segments) for (const a of ['classification', 'engagement']) for (const v of Object.values(g[a])) step = gcd(step, v);
     const minMove = step ? Math.min(MIN_MOVE, 2 * step) : MIN_MOVE;
+    s.step = step;
+
+    // The unwanted share (summary.py Stream.share): unwanted as a part of inbox plus unwanted,
+    // as [low, high] in tenths of a percent, every share the buckets allow. Each list is one
+    // count per segment. A bucketed count is its bucket's upper bound (section 6), so 700 in
+    // steps of 100 is 601 to 700, and 0 is 0. BigInt, since 1000 times a count can pass 2^53.
+    const at = {};
+    s.columns.forEach(([a, k], i) => { if (a === 'classification') at[k] = i; });
+    s.shareCols = Object.hasOwn(at, 'inbox') && Object.hasOwn(at, 'unwanted') ? [at.inbox, at.unwanted] : null;
+    // Where the share column goes: after the placement counts, before engagement
+    s.shareAt = s.columns.filter(([a]) => a === 'classification').length;
+    const big = (list) => list.reduce((t, v) => t + BigInt(v), 0n);
+    const low = (v) => (step <= 1 || !v ? v : v - step + 1);
+    s.share = (unwanted, inbox) => {
+      const u = big(unwanted); const i = big(inbox);
+      if (u + i === 0n) return null;
+      const ul = big(unwanted.map(low)); const il = big(inbox.map(low));
+      if (ul === u && il === i) {
+        // Exact counts: one figure, rounded to the nearest tenth
+        const t = Number((2000n * u + u + i) / (2n * (u + i)));
+        return [t, t];
+      }
+      return [Number((1000n * ul) / (ul + i)), Number((1000n * u + u + il - 1n) / (u + il))];
+    };
+    // One segment's share on one day; null when the row lacks either count
+    s.rowShare = (row) => {
+      if (!s.shareCols || !row.values.length) return null;
+      const [i, u] = s.shareCols.map((c) => row.values[c]);
+      return i === null || u === null ? null : s.share([u], [i]);
+    };
+    // [day offset, the day's share] for each report day; null for a day without a whole inbox
+    // count or a whole unwanted count
+    s.shareSeries = [];
+    if (s.shareCols) {
+      const [inbox, unwanted] = s.shareCols.map(dayValues);
+      s.shareSeries = inbox.map(([x, i], n) => [x, i === null || unwanted[n][1] === null ? null : s.share(unwanted[n][1], i)]);
+    }
+    s.shareTrend = s.shareSeries.filter((p) => p[1] !== null);
 
     // Why no day could be held against the one before, or null when one was
     s.notCompared = days.length < 2 ? ONE_REPORT : NOTHING_COMPARED;
@@ -1088,6 +1142,8 @@
           const r = s.byDay.get(d);
           return { day: d, version: r.version, segments: r.segments.map((g) => ({ segment: g.path, classification: g.classification, engagement: g.engagement })) };
         }),
+        step: s.step,
+        unwanted_share: s.shareTrend.map(([x, [lo, hi]]) => ({ day: addDays(s.first, x), low: lo / 10, high: hi / 10 })),
         changes: s.changes, not_compared: s.notCompared, notes: s.notes,
       })),
       skipped: loaded.skipped.map(([where, reason]) => ({ where, reason })),
@@ -1107,18 +1163,26 @@
   const span = (s) => (s.first === s.last ? s.first : s.first + ' to ' + s.last) + ': ' + plural(s.days.length, 'report') + (s.missing ? ', ' + plural(s.missing, 'day') + ' with no report' : '');
   const rowDay = (row) => (row.until === row.day ? row.day : row.day + ' to ' + row.until);
 
+  // Column names, cells and trend lines with the unwanted share after the placement counts
+  // when the stream has one (render.py _headers, _cells, _trends)
+  const withShare = (s, list, extra) => (s.shareCols ? [...list.slice(0, s.shareAt), extra, ...list.slice(s.shareAt)] : list);
+  const headers = (s) => withShare(s, s.columns.map(([, k]) => k), SHARE);
+  const cells = (s, row) => withShare(s, row.values.map(n), shareText(s.rowShare(row)));
+  // The share's line runs through the middle of its range
+  const trends = (s) => withShare(s, s.columns.map((_, i) => s.trend(i)), s.shareTrend.map(([x, [lo, hi]]) => [x, lo + hi]));
+
   function toMarkdown(loaded, version) {
     const ss = streams(loaded.reports);
     const lines = ['# APRF placement summary', '', countsLine(loaded, ss) + ' ' + CAVEAT, ''];
     for (const s of ss) {
       lines.push('## ' + md(s.source) + ': ' + md(s.heading) + ', selector ' + md(s.selector), '', span(s), '');
-      const cols = s.columns.map(([, k]) => k);
+      const cols = headers(s);
       if (!cols.length) { lines.push(NO_COUNTS, ''); continue; }
       lines.push('| Day | Segment | ' + cols.map(md).join(' | ') + ' |');
       lines.push('|---|---|' + '---:|'.repeat(cols.length));
       for (const row of s.rows) {
         if (row.segment === null) lines.push('| ' + rowDay(row) + ' | no report |' + ' |'.repeat(cols.length));
-        else lines.push('| ' + row.day + ' | ' + md(row.segment) + ' | ' + row.values.map(n).join(' | ') + ' |');
+        else lines.push('| ' + row.day + ' | ' + md(row.segment) + ' | ' + cells(s, row).join(' | ') + ' |');
       }
       lines.push('');
       if (s.changes.length) lines.push('Changes worth a look:', '', ...s.changes.map((c) => '- ' + md(c)), '');
@@ -1175,16 +1239,16 @@ tr.gap td{background:var(--gap);color:var(--muted)}tr.trend td{border-bottom:2px
       '<p>' + countsLine(loaded, ss) + '</p><p class=muted>' + esc(CAVEAT) + '</p>',
     ];
     for (const s of ss) {
-      const cols = s.columns.map(([, k]) => k);
+      const cols = headers(s);
       parts.push('<h2>' + esc(s.source) + ': ' + esc(s.heading) + ', selector ' + esc(s.selector) + '</h2>');
       if (!cols.length) { parts.push('<p class=muted>' + esc(span(s)) + '</p><p>' + NO_COUNTS + '</p>'); continue; }
       parts.push('<p class=muted>' + esc(span(s)) + '</p><div class=wrap><table><thead><tr><th>Day<th>Segment');
       parts.push(cols.map((c) => '<th>' + esc(c)).join('') + '</thead><tbody>');
       parts.push('<tr class=trend><td>Trend<td class=muted>sum per day');
-      parts.push(cols.map((_, i) => '<td>' + spark(s.trend(i), between(s.first, s.last))).join(''));
+      parts.push(trends(s).map((t) => '<td>' + spark(t, between(s.first, s.last))).join(''));
       for (const row of s.rows) {
         if (row.segment === null) parts.push('<tr class=gap><td>' + rowDay(row) + '<td>no report' + '<td>'.repeat(cols.length));
-        else parts.push('<tr><td>' + row.day + '<td>' + esc(row.segment) + row.values.map((v) => '<td>' + n(v)).join(''));
+        else parts.push('<tr><td>' + row.day + '<td>' + esc(row.segment) + cells(s, row).map((c) => '<td>' + c).join(''));
       }
       parts.push('</tbody></table></div>');
       if (s.changes.length) parts.push('<p>Changes worth a look:</p><ul>' + s.changes.map((c) => '<li>' + esc(c)).join('') + '</ul>');
@@ -1221,7 +1285,7 @@ tr.gap td{background:var(--gap);color:var(--muted)}tr.trend td{border-bottom:2px
     return 'parse_failed';
   }
 
-  const APRF = { sortFiles, pastedName, DRAFT, CAVEAT, NO_COUNTS, WARNINGS_NOTE, grouped, warningText, copiesLine, ReportError, parse, load, wanted, streams, toDict, toMarkdown, toHtml, span, rowDay, plural, fmt, addDays, dayOffset: between, skipCode };
+  const APRF = { SHARE, shareText, headers, cells, sortFiles, pastedName, DRAFT, CAVEAT, NO_COUNTS, WARNINGS_NOTE, grouped, warningText, copiesLine, ReportError, parse, load, wanted, streams, toDict, toMarkdown, toHtml, span, rowDay, plural, fmt, addDays, dayOffset: between, skipCode };
   root.APRF = APRF;
   if (typeof module !== 'undefined' && module.exports) module.exports = APRF;
 })(typeof window !== 'undefined' ? window : globalThis);

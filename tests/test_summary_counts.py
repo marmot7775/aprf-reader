@@ -83,8 +83,8 @@ def test_a_segment_that_leaves_a_count_out_is_not_summed_as_zero(tmp_path):
     # negative is carried by every segment on both days, so something was compared
     assert s.not_compared is None
     # The table still shows what each segment sent
-    assert "| 2026-10-02 | A | 1,000 | 0 | 0 |" in to_markdown(loaded)
-    assert "| 2026-10-02 | B |  |  | 0 |" in to_markdown(loaded)
+    assert "| 2026-10-02 | A | 1,000 | 0 | 0% | 0 |" in to_markdown(loaded)
+    assert "| 2026-10-02 | B |  |  |  | 0 |" in to_markdown(loaded)
 
 
 def test_a_partial_day_is_not_compared_with_the_day_after_either(tmp_path):
@@ -120,7 +120,7 @@ def stopped(days: int = 10, carried: int = 3) -> list:
 def test_terminal_dates_a_count_that_stopped_and_scales_it_over_the_stream(tmp_path):
     loaded = read(tmp_path, stopped())
     lines = {line.split()[0]: line for line in to_terminal(loaded, color=False).splitlines() if line.startswith("  ")
-             and line.split()}
+             and line.split() and not line.startswith("  unwanted share")}
     # The latest inbox count is from Oct 3, not the stream's last day
     assert "3,000 on Oct 3" in lines["inbox"]
     assert "every day" not in lines["unwanted"] and "100 when reported" in lines["unwanted"]

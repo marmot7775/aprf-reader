@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from . import __version__
 from .load import Loaded
 from .report import DRAFT
-from .summary import Row, Stream, copies_line, grouped, streams
+from .summary import SHARE, Row, Stream, copies_line, grouped, share_text, streams
 
 WARNINGS_NOTE = "Read anyway. Each names the draft section it departs from, or the case the draft leaves open."
 
@@ -25,8 +25,10 @@ NO_WHOLE_DAY = "no day has it from every segment"
 CAVEAT = (
     "Providers may round counts into buckets of a size they choose (Comcast's are steps of 100). "
     "A bucketed count is the bucket's upper bound: a ceiling, not an exact figure. "
+    "So the unwanted share, unwanted as a part of inbox plus unwanted, is given as a range: "
+    "every share the buckets allow. "
     "Placement counts mail received that day; engagement counts actions taken that day on mail "
-    "from any day. Dividing one count by another gives a ratio nobody measured."
+    "from any day, so dividing an engagement count by a placement count gives a ratio nobody measured."
 )
 
 
@@ -70,12 +72,35 @@ def _day(row: Row) -> str:
     return str(row.day) if row.until == row.day else f"{row.day} to {row.until}"
 
 
+def _headers(s: Stream) -> list[str]:
+    """Column names, with the unwanted share after the placement counts when there is one."""
+    cols = [k for _, k in s.columns]
+    if s.share_cols:
+        cols.insert(s.share_at, SHARE)
+    return cols
+
+
+def _cells(s: Stream, row: Row) -> list[str]:
+    out = [_n(v) for v in row.values]
+    if s.share_cols:
+        out.insert(s.share_at, share_text(s.row_share(row)))
+    return out
+
+
+def _trends(s: Stream) -> list[list[tuple[int, int]]]:
+    """One line per column of _headers. The share's line runs through the middle of its range."""
+    out = [s.trend(i) for i in range(len(s.columns))]
+    if s.share_cols:
+        out.insert(s.share_at, [(x, lo + hi) for x, (lo, hi) in s.share_trend])
+    return out
+
+
 def to_markdown(loaded: Loaded) -> str:
     ss = streams(loaded.reports)
     lines = ["# APRF placement summary", "", f"{_counts(loaded, ss)} {CAVEAT}", ""]
     for s in ss:
         lines += [f"## {_md(s.source)}: {_md(s.heading)}, selector {_md(s.selector)}", "", _span(s), ""]
-        cols = [k for _, k in s.columns]
+        cols = _headers(s)
         if not cols:
             lines += [NO_COUNTS, ""]
             continue
@@ -85,7 +110,7 @@ def to_markdown(loaded: Loaded) -> str:
             if row.segment is None:
                 lines.append(f"| {_day(row)} | no report |" + " |" * len(cols))
             else:
-                lines.append(f"| {row.day} | {_md(row.segment)} | " + " | ".join(_n(v) for v in row.values) + " |")
+                lines.append(f"| {row.day} | {_md(row.segment)} | " + " | ".join(_cells(s, row)) + " |")
         lines.append("")
         if s.changes:
             lines += ["Changes worth a look:", ""] + [f"- {_md(c)}" for c in s.changes] + [""]
@@ -144,7 +169,7 @@ def to_html(loaded: Loaded) -> str:
         f"<p>{_counts(loaded, ss)}</p><p class=muted>{e(CAVEAT)}</p>",
     ]
     for s in ss:
-        cols = [k for _, k in s.columns]
+        cols = _headers(s)
         parts.append(f"<h2>{e(s.source)}: {e(s.heading)}, selector {e(s.selector)}</h2>")
         if not cols:
             parts.append(f"<p class=muted>{e(_span(s))}</p><p>{NO_COUNTS}</p>")
@@ -152,12 +177,12 @@ def to_html(loaded: Loaded) -> str:
         parts.append(f"<p class=muted>{e(_span(s))}</p><div class=wrap><table><thead><tr><th>Day<th>Segment")
         parts.append("".join(f"<th>{e(c)}" for c in cols) + "</thead><tbody>")
         parts.append("<tr class=trend><td>Trend<td class=muted>sum per day")
-        parts.append("".join(f"<td>{_spark(s.trend(i), (s.last - s.first).days)}" for i in range(len(cols))))
+        parts.append("".join(f"<td>{_spark(t, (s.last - s.first).days)}" for t in _trends(s)))
         for row in s.rows:
             if row.segment is None:
                 parts.append(f"<tr class=gap><td>{_day(row)}<td>no report" + "<td>" * len(cols))
             else:
-                parts.append(f"<tr><td>{row.day}<td>{e(row.segment)}" + "".join(f"<td>{_n(v)}" for v in row.values))
+                parts.append(f"<tr><td>{row.day}<td>{e(row.segment)}" + "".join(f"<td>{c}" for c in _cells(s, row)))
         parts.append("</tbody></table></div>")
         if s.changes:
             parts.append("<p>Changes worth a look:</p><ul>" + "".join(f"<li>{e(c)}" for c in s.changes) + "</ul>")
@@ -252,18 +277,24 @@ def to_terminal(loaded: Loaded, color: bool = True, width: int = 100, plain: boo
         if s.missing:
             line += st.dim(f" {dot} ") + st.warn(f"{_plural(s.missing, 'day')} with no report")
         out += [line, ""]
-        names = [clean(k) for _, k in s.columns]
+        names = [clean(k) for k in _headers(s)]
         if not names:
             out += ["  " + st.dim(NO_COUNTS), ""]
             continue
         nw = max([len(n) for n in names] + [5])
-        trends = [s.trend(i) for i in range(len(names))]
+        trends = _trends(s)
         span = (s.last - s.first).days
+        on = lambda x: "" if x == span else f" on {_date(s.first + timedelta(x))}"
         # A count the latest report does not carry is dated with the day it was last reported
         # A column with no points: on every day some segment left the count out (Stream._series)
-        latest = [f"{t[-1][1]:,}" + ("" if t[-1][0] == span else f" on {_date(s.first + timedelta(t[-1][0]))}") if t else ""
-                  for t in trends]
+        latest = [f"{t[-1][1]:,}" + on(t[-1][0]) if t else "" for t in trends]
         ranges = [_spread(t, len(s.by_day)) if t else "" for t in trends]
+        if s.share_cols and s.share_trend:
+            # The share's own text: its latest range, and the span every day's range lies in
+            x, last = s.share_trend[-1]
+            shares = [v for _, v in s.share_trend]
+            latest[s.share_at] = share_text(last) + on(x)
+            ranges[s.share_at] = share_text((min(lo for lo, _ in shares), max(hi for _, hi in shares)))
         lw, rw = max(len(x) for x in latest + ["latest"]), max(len(x) for x in ranges + ["range"])
         bw = max(10, min(60, width - (2 + nw + 2 + lw + 2 + rw + 2)))
         out.append(st.dim(f"  {'':<{nw}}  {'latest':>{lw}}  {'range':<{rw}}  trend"))

@@ -205,10 +205,10 @@ def test_negative_zero_reads_as_zero(tmp_path, zero):
     text = json.dumps(rep(0, [{"classification": {"inbox": 1000, "unwanted": 7}}])).replace('"unwanted": 7', '"unwanted": ' + zero)
     p = put(tmp_path / "r.json", text)
     md = to_markdown(load([p]))
-    assert "| 2026-10-01 | all mail | 1,000 | 0 |" in md
+    assert "| 2026-10-01 | all mail | 1,000 | 0 | 0% |" in md
     if NODE:
-        assert "| 2026-10-01 | all mail | 1,000 | 0 |" in web("--md", [p])
-        assert "<td>1,000<td>0\n" in web("--html", [p])
+        assert "| 2026-10-01 | all mail | 1,000 | 0 | 0% |" in web("--md", [p])
+        assert "<td>1,000<td>0<td>0%\n" in web("--html", [p])
     check([p])
 
 
