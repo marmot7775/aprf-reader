@@ -211,6 +211,11 @@ class Stream:
     @cached_property
     def changes(self) -> list[str]:
         """Day-to-day moves big enough to look at, between one report day and the next."""
+        return [text for _, text in self.change_list]
+
+    @cached_property
+    def change_list(self) -> list[tuple[date, str]]:
+        """(the later day, the change as text), in day order."""
         out = []
         for col, (_, k) in enumerate(self.columns):
             rule = CHANGES.get(k)
@@ -229,8 +234,8 @@ class Stream:
                 else:
                     continue
                 d0, d1 = self.first + timedelta(x0), self.first + timedelta(x1)
-                out.append(f"{k} {verb} from {old:,} on {d0} to {new:,} on {d1}.")
-        return sorted(out, key=lambda t: t.rsplit(" on ", 1)[1])
+                out.append((d1, f"{k} {verb} from {old:,} on {d0} to {new:,} on {d1}."))
+        return sorted(out, key=lambda c: c[0])
 
     @cached_property
     def weeks(self) -> list[str]:
