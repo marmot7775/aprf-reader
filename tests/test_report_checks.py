@@ -205,3 +205,40 @@ def test_deep_items_keep_their_place_among_other_values():
         "no header object (section 5.2.1)", "no header object (section 5.2.1)", "JSON nested too deeply",
         "no header object (section 5.2.1)", "no header object (section 5.2.1)", 1, "JSON nested too deeply",
         "no header object (section 5.2.1)"]
+
+
+# ---- bucket strings: section 6 of -02, a count below the smallest bucket as "0-1000" ----
+
+BUCKET_READ = "count is a bucket string (section 6); read as the bucket's upper bound"
+
+
+def test_bucket_string_is_read_as_its_upper_bound(tmp_path):
+    body = [{"segment": ["a"], "classification": {"inbox": "0-1000", "unwanted": "0-1000"}, "engagement": {"positive": 3}},
+            {"segment": ["b"], "classification": {"inbox": 5000, "unwanted": "0-100"}, "engagement": {"negative": "0-10"}}]
+    p = put(tmp_path / "r.json", rep(0, body))
+    loaded = load([p])
+    assert loaded.skipped == []
+    seg = loaded.reports[0].segments
+    assert seg[0].classification == {"inbox": 1000, "unwanted": 1000} and seg[0].engagement == {"positive": 3}
+    assert seg[1].classification == {"inbox": 5000, "unwanted": 100} and seg[1].engagement == {"negative": 10}
+    assert loaded.warnings == [(BUCKET_READ, '"0-1000" as 1000, "0-100" as 100, "0-10" as 10', str(p))]
+    check([p])
+
+
+def test_report_with_no_bucket_string_has_no_bucket_warning(tmp_path):
+    p = put(tmp_path / "r.json", rep(0))
+    assert not [w for w in load([p]).warnings if w[0] == BUCKET_READ]
+
+
+@pytest.mark.parametrize("value", ["1000-0", "01-1000", "0-01", " 0-1000", "0 - 1000", "0-1000 ", "-1000", "0-",
+                                   "1000", "0-1e3", "0-9007199254740992", "0-99999999999999999", "0-1000-2000", "a-b"])
+def test_malformed_bucket_string_is_refused(tmp_path, value):
+    p = put(tmp_path / "r.json", rep(0, [{"classification": {"inbox": value}}]))
+    assert load([p]).skipped == [(str(p), f"body[0].classification.inbox is not a count (section 6): {json.dumps(value)}")]
+    check([p])
+
+
+def test_largest_bucket_bound_reads_the_same(tmp_path):
+    p = put(tmp_path / "r.json", rep(0, [{"classification": {"inbox": "9007199254740990-9007199254740991"}}]))
+    assert load([p]).reports[0].segments[0].classification == {"inbox": 2**53 - 1}
+    check([p])

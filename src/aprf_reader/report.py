@@ -1,4 +1,4 @@
-"""The APRF report format, per draft-ietf-mailmaint-aprf-01.
+"""The APRF report format, per draft-ietf-mailmaint-aprf-02.
 
 Everything that knows field names lives here, so a new draft revision is an
 edit to this file.
@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
-DRAFT = "draft-ietf-mailmaint-aprf-01"
+DRAFT = "draft-ietf-mailmaint-aprf-02"
 
 # Names the draft defines, in display order; providers may add others
 PLACEMENT_NAMES = ("inbox", "unwanted")
@@ -135,6 +135,23 @@ def _int(v: object) -> int | None:
     return v if isinstance(v, int) else None
 
 
+# Section 6 of -02: when a provider saw less than its smallest bucket, the count "SHOULD contain a
+# string that demonstrates that lowest bucket", as "inbox": "0-1000". Section 6 also suggests the
+# upper bound of a bucket as its value, so such a count is read as its upper bound, with a warning.
+# The list is still settling the form (all strings, a fixed 100, or 1), so the whole rule lives in
+# BUCKET and _bucket here and in aprf.js BUCKET and bucket.
+BUCKET = re.compile(r"(0|[1-9][0-9]{0,15})-(0|[1-9][0-9]{0,15})")
+BUCKET_READ = "count is a bucket string (section 6); read as the bucket's upper bound"
+
+
+def _bucket(v: object) -> int | None:
+    """The upper bound of a bucket string such as "0-1000"; None for anything else."""
+    m = BUCKET.fullmatch(v) if isinstance(v, str) else None
+    if m is None or int(m[1]) > int(m[2]):
+        return None
+    return int(m[2])
+
+
 _INDEX = re.compile(r"0|[1-9][0-9]{0,9}")
 
 
@@ -186,7 +203,8 @@ def _shown(v: object) -> str:
     return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
 
 
-def _counts(value: object, where: str, section: str) -> dict[str, int]:
+def _counts(value: object, where: str, section: str, buckets: dict[str, int]) -> dict[str, int]:
+    """Counts by name. A bucket string goes into buckets, as shown, with the count it is read as."""
     if value is None:
         return {}
     if not isinstance(value, dict):
@@ -196,13 +214,15 @@ def _counts(value: object, where: str, section: str) -> dict[str, int]:
     for name in _js_keys(value):
         n = value[name]
         k = _int(n)
+        if k is None and (k := _bucket(n)) is not None:
+            buckets.setdefault(_shown(n), k)
         if k is None or k < 0 or k > MAX_COUNT:
             raise ReportError(f"{where}.{name} is not a count ({section}): {_shown(n)}")
         out[str(name)] = k
     return out
 
 
-def _segment(item: object, i: int) -> Segment:
+def _segment(item: object, i: int, buckets: dict[str, int]) -> Segment:
     if not isinstance(item, dict):
         raise ReportError(f"body[{i}] is not an object (section 5.2.2)")
     seg = item.get("segment")
@@ -217,8 +237,8 @@ def _segment(item: object, i: int) -> Segment:
         raise ReportError(f"body[{i}].segment is not a string or list of strings (section 5.2.2)")
     return Segment(
         path,
-        _counts(item.get("classification"), f"body[{i}].classification", "section 6"),
-        _counts(item.get("engagement"), f"body[{i}].engagement", "section 7"),
+        _counts(item.get("classification"), f"body[{i}].classification", "section 6", buckets),
+        _counts(item.get("engagement"), f"body[{i}].engagement", "section 7", buckets),
     )
 
 
@@ -283,7 +303,8 @@ def _report(obj: object) -> Report:
     body = obj.get("body", [])
     if not isinstance(body, list):
         raise ReportError("body is not a list of segments (section 5.2.2)")
-    segments = tuple(_segment(s, i) for i, s in enumerate(body))
+    buckets: dict[str, int] = {}
+    segments = tuple(_segment(s, i, buckets) for i, s in enumerate(body))
     source, version = _header_text(h, "source"), _header_text(h, "version")
     sdi = _text(h.get("sdi_used")) or ""
     return Report(
@@ -299,7 +320,8 @@ def _report(obj: object) -> Report:
         contact_info=_text(h.get("contact_info")) or "",
         extra_info=_text(h.get("extra_info")) or "",
         segments=segments,
-        warnings=_warnings(h, segments) + tuple(
+        warnings=_warnings(h, segments) + (
+            ((BUCKET_READ, ", ".join(f"{shown} as {k}" for shown, k in buckets.items())),) if buckets else ()) + tuple(
             ("segment is a string; section 5.2.2 says a list of strings. Read as a one-item list", f"body[{i}]")
             for i, s in enumerate(body) if isinstance(s, dict) and isinstance(s.get("segment"), str)) + tuple(
             (f"segment has {len(s.path)} parts; section 4.3 allows four. Read as given", f"body[{i}]")

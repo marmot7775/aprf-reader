@@ -94,8 +94,8 @@ def test_load_gz_eml_folder_and_skips(tmp_path):
     assert loaded.copies == 1  # copy.json has a.json's bytes
     warned = {(w.split(";")[0].split(".")[0], Path(where.split(" ")[0]).name) for w, _, where in loaded.warnings}
     assert ("the same day came twice from one provider", "resend.json") in warned
-    # The test email is multipart/mixed; its name and subject follow section 8
-    assert {w for w, _, where in loaded.warnings if "c.eml" in where} == {"message Content-Type is not multipart/report (section 8)"}
+    # The test email is multipart/mixed, as section 8 of -02 says; its name and subject follow section 8
+    assert {w for w, _, where in loaded.warnings if "c.eml" in where} == set()
 
 
 def report_email(day: int, payload: bytes, subtype: str, filename: str | None) -> EmailMessage:

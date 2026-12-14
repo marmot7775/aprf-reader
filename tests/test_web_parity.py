@@ -143,6 +143,18 @@ def test_section_8_checks_the_same(tmp_path):
             "attachment Content-Type is not application/json, or application/gzip when compressed"} <= by_file["wrong.eml"]
 
 
+@pytest.mark.parametrize("ctype,warned", [("multipart/mixed", False), ("multipart/report", False), ("multipart/alternative", True)])
+def test_message_content_type_checks_the_same(tmp_path, ctype, warned):
+    # Section 8 of -02 says multipart/mixed; -01 said multipart/report, which providers still send
+    msg = email(json.dumps(report(9)).encode(), "json", "20261010_Example.com_s1_Comcast/Xfinity.json")
+    msg.replace_header("Subject", "APRF: 20261010_Example.com_s1_Comcast/Xfinity")
+    msg.set_type(ctype)
+    (tmp_path / "m.eml").write_bytes(msg.as_bytes())
+    same([tmp_path / "m.eml"])
+    expected = [("message Content-Type is not multipart/mixed (section 8)", ctype)] if warned else []
+    assert [(w, d) for w, d, _ in load([tmp_path / "m.eml"]).warnings if "Content-Type" in w] == expected
+
+
 def test_zips_read_the_same(tmp_path):
     import zipfile
     raw = lambda day, **kw: json.dumps(report(day, **kw)).encode()
