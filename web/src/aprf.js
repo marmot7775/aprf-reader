@@ -19,6 +19,9 @@
   // A move must be at least two of the stream's steps, and never needs to be more than 200:
   // Comcast counts in steps of 100. Section 6 leaves bucketing and bucket size to each provider.
   const MIN_MOVE = 200;
+  // The last WEEK days against the WEEK before; each needs WEEK_DAYS days that carry the count
+  const WEEK = 7;
+  const WEEK_DAYS = 4;
   // Why a stream with no changes was not checked for any (summary.py Stream.not_compared)
   const ONE_REPORT = 'One report day so far, so nothing to compare.';
   const NOTHING_COMPARED = 'Nothing to compare: no two reports in a row carry an inbox, unwanted or negative count.';
@@ -1081,6 +1084,29 @@
     s.changeList = changes.sort((a, b) => cmp(a.day, b.day));
     s.changes = s.changeList.map((c) => c.text);
 
+    // The latest week against the week before, for a move too slow to show day to day
+    // (summary.py Stream.weeks). The median day stands for a week; of an even number of days
+    // it is the lower middle one.
+    s.weekList = [];
+    const end = between(s.first, s.last);
+    s.columns.forEach(([, k], col) => {
+      const rule = CHANGES[k];
+      if (!rule) return;
+      const pts = s.trend(col);
+      const window = (from, to) => pts.filter(([x]) => from < x && x <= to).map((p) => p[1]).sort((a, b) => a - b);
+      const late = window(end - WEEK, end);
+      const early = window(end - 2 * WEEK, end - WEEK);
+      if (Math.min(late.length, early.length) < WEEK_DAYS) return;
+      const now = late[(late.length - 1) >> 1];
+      const old = early[(early.length - 1) >> 1];
+      let way;
+      if (rule === 'rise' && 2 * now >= 3 * old && now - old >= minMove) way = 'higher';
+      else if (rule === 'fall' && 3 * now <= 2 * old && old - now >= minMove) way = 'lower';
+      else return;
+      s.weekList.push({ text: k + ' ran ' + way + ' over the ' + WEEK + ' days to ' + s.last + ' than the ' + WEEK + ' days before: the median day was ' + fmt(now) + ', against ' + fmt(old) + '.', name: k, way, from: old, to: now, day: s.last });
+    });
+    s.weeks = s.weekList.map((c) => c.text);
+
     const notes = [];
     // pv is the day before's version; stated is the last version a report gave. A missing
     // version has its own warning and is not the provider marking a change (section 5.2.1).
@@ -1144,7 +1170,7 @@
         }),
         step: s.step,
         unwanted_share: s.shareTrend.map(([x, [lo, hi]]) => ({ day: addDays(s.first, x), low: lo / 10, high: hi / 10 })),
-        changes: s.changes, not_compared: s.notCompared, notes: s.notes,
+        changes: s.changes, week_on_week: s.weeks, not_compared: s.notCompared, notes: s.notes,
       })),
       skipped: loaded.skipped.map(([where, reason]) => ({ where, reason })),
       warnings: grouped(loaded.warnings).map(([warning, times, first, detail]) => ({ warning, times, first, detail })),
@@ -1185,7 +1211,7 @@
         else lines.push('| ' + row.day + ' | ' + md(row.segment) + ' | ' + cells(s, row).join(' | ') + ' |');
       }
       lines.push('');
-      if (s.changes.length) lines.push('Changes worth a look:', '', ...s.changes.map((c) => '- ' + md(c)), '');
+      if (s.changes.length || s.weeks.length) lines.push('Changes worth a look:', '', ...s.changes.concat(s.weeks).map((c) => '- ' + md(c)), '');
       if (s.notes.length) lines.push(...s.notes.map((t) => '- ' + md(t)), '');
     }
     if (loaded.warnings.length) lines.push('## Warnings', '', WARNINGS_NOTE, '', ...grouped(loaded.warnings).map((g) => '- ' + md(warningText(g))), '');
@@ -1205,7 +1231,7 @@
     const path = [];
     let prev = null;
     for (const [x, v] of points) {
-      path.push((prev !== null && x - prev === 1 ? 'L' : 'M') + (x * step).toFixed(1) + ',' + (h - 1 - (v / top) * (h - 2)).toFixed(1));
+      path.push((prev !== null && x - prev === 1 ? 'L' : 'M') + tenth(x * step) + ',' + tenth(h - 1 - (v / top) * (h - 2)));
       prev = x;
     }
     return '<svg class="spark" viewBox="-1 0 ' + (w + 2) + ' ' + h + '" width="' + w + '" height="' + h + '" aria-hidden="true"><path d="' + path.join(' ') +
@@ -1229,6 +1255,10 @@ tr.gap td{background:var(--gap);color:var(--muted)}tr.trend td{border-bottom:2px
 `;
 
   // The same page as aprf-reader --html
+  // One decimal, a half rounded up. toFixed and Python's format disagree on a half (12.25 is
+  // 12.3 to one and 12.2 to the other), so both sides round this way (render.py _tenth).
+  const tenth = (v) => (Math.floor(v * 10 + 0.5) / 10).toFixed(1);
+
   function toHtml(loaded, version) {
     const ss = streams(loaded.reports);
     const parts = [
@@ -1251,7 +1281,7 @@ tr.gap td{background:var(--gap);color:var(--muted)}tr.trend td{border-bottom:2px
         else parts.push('<tr><td>' + row.day + '<td>' + esc(row.segment) + cells(s, row).map((c) => '<td>' + c).join(''));
       }
       parts.push('</tbody></table></div>');
-      if (s.changes.length) parts.push('<p>Changes worth a look:</p><ul>' + s.changes.map((c) => '<li>' + esc(c)).join('') + '</ul>');
+      if (s.changes.length || s.weeks.length) parts.push('<p>Changes worth a look:</p><ul>' + s.changes.concat(s.weeks).map((c) => '<li>' + esc(c)).join('') + '</ul>');
       if (s.notes.length) parts.push('<ul>' + s.notes.map((t) => '<li>' + esc(t)).join('') + '</ul>');
     }
     if (loaded.warnings.length) parts.push('<h2>Warnings</h2><p class=muted>' + WARNINGS_NOTE + '</p><ul>' + grouped(loaded.warnings).map((g) => '<li>' + esc(warningText(g))).join('') + '</ul>');

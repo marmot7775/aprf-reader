@@ -16,6 +16,11 @@ CHANGES = {"unwanted": "rise", "negative": "rise", "inbox": "fall"}
 # A move must be at least two of the stream's steps, and never needs to be more than 200:
 # Comcast counts in steps of 100. Section 6 leaves bucketing and bucket size to each provider.
 MIN_MOVE = 200
+# A slow move never doubles overnight. The last WEEK days are held against the WEEK before:
+# each needs WEEK_DAYS days that carry the count, and the median day must be half again as
+# high (or a third lower, for a count where a drop is the bad news) and move by min_move.
+WEEK = 7
+WEEK_DAYS = 4
 # Why a stream with no changes was not checked for any (Stream.not_compared)
 ONE_REPORT = "One report day so far, so nothing to compare."
 NOTHING_COMPARED = ("Nothing to compare: no two reports in a row carry an inbox, unwanted "
@@ -228,6 +233,33 @@ class Stream:
         return sorted(out, key=lambda t: t.rsplit(" on ", 1)[1])
 
     @cached_property
+    def weeks(self) -> list[str]:
+        """The latest week against the week before, for a move too slow to show day to day.
+        The median day stands for a week, so one spike, already a change, does not carry it;
+        of an even number of days it is the lower middle one, a count the provider sent."""
+        out = []
+        end = (self.last - self.first).days
+        for col, (_, k) in enumerate(self.columns):
+            rule = CHANGES.get(k)
+            if rule is None:
+                continue
+            pts = self.trend(col)
+            late = sorted(v for x, v in pts if end - WEEK < x <= end)
+            early = sorted(v for x, v in pts if end - 2 * WEEK < x <= end - WEEK)
+            if min(len(late), len(early)) < WEEK_DAYS:
+                continue
+            new, old = late[(len(late) - 1) // 2], early[(len(early) - 1) // 2]
+            if rule == "rise" and 2 * new >= 3 * old and new - old >= self.min_move:
+                way = "higher"
+            elif rule == "fall" and 3 * new <= 2 * old and old - new >= self.min_move:
+                way = "lower"
+            else:
+                continue
+            out.append(f"{k} ran {way} over the {WEEK} days to {self.last} than the {WEEK} days before: "
+                       f"the median day was {new:,}, against {old:,}.")
+        return out
+
+    @cached_property
     def notes(self) -> list[str]:
         out = []
         # prev is the day before's version; stated is the last version a report gave. A missing
@@ -294,7 +326,7 @@ def to_dict(loaded) -> dict:
             "step": s.step,
             "unwanted_share": [{"day": str(s.first + timedelta(x)), "low": lo / 10, "high": hi / 10}
                                for x, (lo, hi) in s.share_trend],
-            "changes": s.changes, "not_compared": s.not_compared, "notes": s.notes,
+            "changes": s.changes, "week_on_week": s.weeks, "not_compared": s.not_compared, "notes": s.notes,
         } for s in streams(reports)],
         "skipped": [{"where": w, "reason": r} for w, r in skipped],
         "warnings": [{"warning": w, "times": n, "first": where, "detail": d} for w, n, where, d in grouped(loaded.warnings)],
