@@ -237,10 +237,15 @@ def _loose(expected: str, actual: str) -> bool:
     return re.fullmatch(pattern, actual.lower()) is not None
 
 
+# Section 8 of -02 says the message MUST be multipart/mixed; -01 said multipart/report, which
+# providers still send, so both are read without a warning
+MESSAGE_TYPES = ("multipart/mixed", "multipart/report")
+
+
 def _mail_warnings(mail: Mail, items: list) -> list[tuple[str, str]]:
     out = []
-    if mail.msg_ctype != "multipart/report":
-        out.append(("message Content-Type is not multipart/report (section 8)", mail.msg_ctype))
+    if mail.msg_ctype not in MESSAGE_TYPES:
+        out.append(("message Content-Type is not multipart/mixed (section 8)", mail.msg_ctype))
     want = "application/gzip" if mail.gz else "application/json"
     if mail.ctype != want:
         out.append(("attachment Content-Type is not application/json, or application/gzip when "

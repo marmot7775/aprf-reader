@@ -13,7 +13,7 @@ Two ways to use it, with the same results:
   paste your reports on the page.
 - **On the command line:** `pipx install aprf-reader`.
 
-**Status: 0.8, beta.** Reads reports in the format of draft-ietf-mailmaint-aprf-01.
+**Status: 0.8, beta.** Reads reports in the format of draft-ietf-mailmaint-aprf-02.
 
 ## What APRF is
 
@@ -164,7 +164,7 @@ first appears, is noted as that and not as a change.
 
 ## Checking against the draft
 
-Every report is checked against draft-ietf-mailmaint-aprf-01, and every
+Every report is checked against draft-ietf-mailmaint-aprf-02, and every
 message names the section, so a list of them can go straight into a review of
 the draft. On the web page, Copy for a draft review copies them as text.
 
@@ -177,7 +177,7 @@ the draft. On the web page, Copy for a draft review copies them as text.
 | No header object; `dkim_domain` or `dkim_selector` missing or empty; `report_start` or `report_end` missing or not epoch seconds; `source` or `version` a list, an object or true (a missing `source` or `version` is read, with a warning) | 5.2.1 |
 | Not one UTC day from 00:00:00 to 23:59:59, or ending before it starts | 5.1 |
 | Body not a list of segments; a segment not an object | 5.2.2 |
-| A placement or engagement count that is not a whole number | 6, 7 |
+| A placement or engagement count that is not a whole number or a bucket string such as `0-1000` | 6, 7 |
 | A saved email with no report attached | 8 |
 
 **Warnings**, where the report is still read:
@@ -187,18 +187,25 @@ the draft. On the web page, Copy for a draft review copies them as text.
 | `sdi_used` is not N/A, N/F, or the `sdi` value as published in DNS, or is missing | 5.2.1 |
 | `source` or `version` missing or null (a missing `source` shows as `unknown`) | 5.2.1 |
 | Attachment name or subject not `<yyyymmdd>_<DKIM domain>_<DKIM selector>_<source>` | 8 |
-| Message not `multipart/report`; attachment not `application/json` (or `application/gzip` for `.json.gz`) | 8, 8.1 |
+| Message not `multipart/mixed` (or `multipart/report`, which -01 named); attachment not `application/json` (or `application/gzip` for `.json.gz`) | 8, 8.1 |
 | One attachment holding several reports | 8 |
 | `contact_info` or `extra_info` not text or a number (ignored) | 5.2.1 |
 | A placement key other than the four section 6 names, or an engagement key other than positive, neutral and negative | 6, 5.2.2 |
 | A name or subject that writes `/` or `*` some other way, as a file name must | 8 is silent |
 | A name or subject that stands in for the whole of a rolled-up domain | 8 is silent |
 | A segment with more than four parts | 4.3 |
+| A count given as a bucket string such as `0-1000` (read as the bucket's upper bound) | 6 |
 | The same day twice from one provider | 8.2 |
 
 The `sdi` value is a header field name, a comma and one separator, which
 section 4.3 says MUST be a printable ASCII character other than `;`, `=` and
 `,`. A value in that form is shown whole, hyphen separator included.
+
+Section 6 of -02 says a provider that saw less than its smallest bucket
+SHOULD send a string naming that bucket, such as `"inbox": "0-1000"`. Section
+6 also suggests the upper bound as a bucket's value, so the reader counts
+`0-1000` as 1,000 and says so in a warning. The working group is still
+deciding between strings, a fixed number and other forms, so this may change.
 
 Comcast's beta sends `sdi_used` as ` - N/A - Beta - Not in use` and a source
 of `Comcast/Xfinity`, so its reports carry the `sdi_used` warning, and a

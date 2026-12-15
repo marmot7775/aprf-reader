@@ -4,7 +4,7 @@
 // JSON and Markdown, so the page and the command line cannot drift apart.
 'use strict';
 (function (root) {
-  const DRAFT = 'draft-ietf-mailmaint-aprf-01';
+  const DRAFT = 'draft-ietf-mailmaint-aprf-02';
   const PLACEMENT_NAMES = ['inbox', 'unwanted'];
   const ENGAGEMENT_NAMES = ['positive', 'neutral', 'negative'];
   // sdi_used values that mean no SDI was applied (section 5.2.1), compared on
@@ -106,20 +106,40 @@
     return d.toISOString().slice(0, 10);
   }
 
-  function counts(value, where, section) {
+  // Section 6 of -02: when a provider saw less than its smallest bucket, the count "SHOULD contain a
+  // string that demonstrates that lowest bucket", as "inbox": "0-1000". Section 6 also suggests the
+  // upper bound of a bucket as its value, so such a count is read as its upper bound, with a warning.
+  // The list is still settling the form (all strings, a fixed 100, or 1), so the whole rule lives in
+  // BUCKET and bucket here and in report.py BUCKET and _bucket.
+  const BUCKET = /^(0|[1-9][0-9]{0,15})-(0|[1-9][0-9]{0,15})$/;
+  const BUCKET_READ = "count is a bucket string (section 6); read as the bucket's upper bound";
+  function bucket(v) {
+    const m = typeof v === 'string' ? BUCKET.exec(v) : null;
+    // BigInt, so a bound past 2**53 compares exactly, as Python's int does
+    if (m === null || BigInt(m[1]) > BigInt(m[2])) return null;
+    return Number(m[2]);
+  }
+
+  // A bucket string goes into buckets, as shown, with the count it is read as
+  function counts(value, where, section, buckets) {
     if (value === null || value === undefined) return {};
     if (typeof value !== 'object' || Array.isArray(value)) throw new ReportError(where + ' is not an object (' + section + ')');
     // No prototype, so a count named constructor or __proto__ is a count like any other
     const out = Object.create(null);
     for (const [name, n] of Object.entries(value)) {
-      if (!isInt(n) || n < 0 || n > MAX_COUNT) throw new ReportError(where + '.' + name + ' is not a count (' + section + '): ' + JSON.stringify(n));
+      const b = isInt(n) ? null : bucket(n);
+      if (b !== null && !buckets.has(JSON.stringify(n))) buckets.set(JSON.stringify(n), b);
+      const k = b === null ? n : b;
+      if (!isInt(k) || k < 0 || k > MAX_COUNT) {
+        throw new ReportError(where + '.' + name + ' is not a count (' + section + '): ' + JSON.stringify(n));
+      }
       // -0 is zero: Python has no negative zero, and toLocaleString would print "-0"
-      out[name] = n === 0 ? 0 : n;
+      out[name] = k === 0 ? 0 : k;
     }
     return out;
   }
 
-  function segment(item, i) {
+  function segment(item, i, buckets) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) throw new ReportError('body[' + i + '] is not an object (section 5.2.2)');
     const seg = item.segment;
     let path;
@@ -130,8 +150,8 @@
     else throw new ReportError('body[' + i + '].segment is not a string or list of strings (section 5.2.2)');
     return {
       path,
-      classification: counts(item.classification, 'body[' + i + '].classification', 'section 6'),
-      engagement: counts(item.engagement, 'body[' + i + '].engagement', 'section 7'),
+      classification: counts(item.classification, 'body[' + i + '].classification', 'section 6', buckets),
+      engagement: counts(item.engagement, 'body[' + i + '].engagement', 'section 7', buckets),
     };
   }
 
@@ -154,7 +174,8 @@
     if (h.report_start % 86400 !== 0 || h.report_end !== h.report_start + 86399) throw new ReportError(ONE_DAY);
     const body = obj.body === undefined ? [] : obj.body;
     if (!Array.isArray(body)) throw new ReportError('body is not a list of segments (section 5.2.2)');
-    const segments = body.map(segment);
+    const buckets = new Map();
+    const segments = body.map((s, i) => segment(s, i, buckets));
     const source = headerText(h, 'source');
     const version = headerText(h, 'version');
     const sdi = text(h.sdi_used) || '';
@@ -172,7 +193,9 @@
       contact_info: text(h.contact_info) || '',
       extra_info: text(h.extra_info) || '',
       segments,
-      warnings: reportWarnings(h, segments).concat(body.flatMap((s, i) => (s && typeof s === 'object' && typeof s.segment === 'string'
+      warnings: reportWarnings(h, segments).concat(
+        buckets.size ? [[BUCKET_READ, [...buckets].map(([shown, k]) => shown + ' as ' + k).join(', ')]] : [],
+        body.flatMap((s, i) => (s && typeof s === 'object' && typeof s.segment === 'string'
         ? [['segment is a string; section 5.2.2 says a list of strings. Read as a one-item list', 'body[' + i + ']']] : [])),
       segments.flatMap((g, i) => (g.path.length > MAX_SEGMENT_PARTS
         ? [['segment has ' + g.path.length + ' parts; section 4.3 allows four. Read as given', 'body[' + i + ']']] : []))),
@@ -761,6 +784,9 @@
   // a wildcard record that the <DKIM Selector> above be an "!", or we just omit it completely
   // (and have two underscores in a row)." A report does not say how its destination was
   // discovered, so both forms are accepted for any selector. Revisit at -02.
+  // Section 8 of -02 says the message MUST be multipart/mixed; -01 said multipart/report, which
+  // providers still send, so both are read without a warning
+  const MESSAGE_TYPES = ['multipart/mixed', 'multipart/report'];
   const SELECTOR_STANDINS = ['!', ''];
   // -01 proposes nothing for a rolled-up domain (header "*.example.org"). The same stand-ins and
   // "*" in place of the whole domain are still read, now with a warning: the name then no
@@ -779,7 +805,7 @@
 
   function mailWarnings(mail, items) {
     const out = [];
-    if (mail.msgCtype !== 'multipart/report') out.push(['message Content-Type is not multipart/report (section 8)', mail.msgCtype]);
+    if (!MESSAGE_TYPES.includes(mail.msgCtype)) out.push(['message Content-Type is not multipart/mixed (section 8)', mail.msgCtype]);
     const want = mail.gz ? 'application/gzip' : 'application/json';
     if (mail.ctype !== want) out.push(['attachment Content-Type is not application/json, or application/gzip when compressed (sections 8 and 8.1)', mail.ctype]);
     if (items.length > 1) out.push(['one attachment holds several reports; the section 8 name and subject fit one', items.length + ' reports']);
