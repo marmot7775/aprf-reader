@@ -22,9 +22,14 @@
   // The last WEEK days against the WEEK before; each needs WEEK_DAYS days that carry the count
   const WEEK = 7;
   const WEEK_DAYS = 4;
+  // How far apart two counts must be to be a change, the greater as [times, over] the lesser:
+  // twice from one day to the next, half again from one week's median day to the next week's
+  const DAY_MOVE = [2, 1];
+  const WEEK_MOVE = [3, 2];
   // Why a stream with no changes was not checked for any (summary.py Stream.not_compared)
   const ONE_REPORT = 'One report day so far, so nothing to compare.';
   const NOTHING_COMPARED = 'Nothing to compare: no two reports in a row carry an inbox, unwanted or negative count.';
+  const RANGE_TOO_WIDE = 'Nothing to compare: where two reports in a row carry an inbox, unwanted or negative count, a range is too wide to show a move or to rule one out.';
   const SUFFIXES = ['.json', '.json.gz', '.eml', '.mbox', '.zip'];
   // A zip of a year of daily reports for a few selectors is a few thousand files
   const MAX_ZIP_ENTRIES = 20000;
@@ -51,6 +56,17 @@
     if (lo === hi) return (lo % 10 === 0 ? String(lo / 10) : tenths(lo)) + '%';
     return tenths(lo) + ' to ' + tenths(hi) + '%';
   }
+
+  // A count as its report gives it: "1,000", or "0 to 1,000" for one given as a range
+  // (summary.py count_text). low is null for a count the report gives as a number.
+  const fmt = (n) => n.toLocaleString('en-US');
+  const countText = (n, low) => (low === null || low === undefined || low === n ? fmt(n) : fmt(low) + ' to ' + fmt(n));
+  // A day's [low, high] inside a sentence: "1,000", or "between 0 and 1,000" for a day with a
+  // count given as a range. "from 0 to 1,000 on Monday to 2,300" would read as two moves.
+  const spanText = ([low, high]) => (low === high ? fmt(high) : 'between ' + fmt(low) + ' and ' + fmt(high));
+  // A week's median day as [low, high]: the middle of its days' lows and the middle of their
+  // highs, the lower middle of an even number (summary.py _median)
+  const median = (days) => [0, 1].map((end) => days.map((v) => v[end]).sort((a, b) => a - b)[(days.length - 1) >> 1]);
 
   class ReportError extends Error {}
   // A report nests about four levels deep. Deeper than this is refused (report.py MAX_DEPTH), so a
@@ -107,36 +123,42 @@
   }
 
   // Section 6 of -02: when a provider saw less than its smallest bucket, the count "SHOULD contain a
-  // string that demonstrates that lowest bucket", as "inbox": "0-1000". Section 6 also suggests the
-  // upper bound of a bucket as its value, so such a count is read as its upper bound, with a warning.
+  // string that demonstrates that lowest bucket", as "inbox": "0-1000". Such a count is read as the
+  // range it names, with a warning: the upper bound is the count, as section 6 suggests for any
+  // bucket, and the lower bound is kept beside it (a segment's low), so nothing downstream takes
+  // the upper bound for a number the provider counted.
   // The list is still settling the form (all strings, a fixed 100, or 1), so the whole rule lives in
   // BUCKET and bucket here and in report.py BUCKET and _bucket.
   const BUCKET = /^(0|[1-9][0-9]{0,15})-(0|[1-9][0-9]{0,15})$/;
-  const BUCKET_READ = "count is a bucket string (section 6); read as the bucket's upper bound";
+  const BUCKET_READ = 'count is a bucket string (section 6); read as that range';
+  // [lower bound, upper bound] of a bucket string such as "0-1000"; null for anything else
   function bucket(v) {
     const m = typeof v === 'string' ? BUCKET.exec(v) : null;
     // BigInt, so a bound past 2**53 compares exactly, as Python's int does
     if (m === null || BigInt(m[1]) > BigInt(m[2])) return null;
-    return Number(m[2]);
+    return [Number(m[1]), Number(m[2])];
   }
 
-  // A bucket string goes into buckets, as shown, with the count it is read as
+  // [counts by name, the lower bound of each count given as a bucket string]. A bucket string
+  // also goes into buckets, as shown, with the bounds it is read as.
   function counts(value, where, section, buckets) {
-    if (value === null || value === undefined) return {};
-    if (typeof value !== 'object' || Array.isArray(value)) throw new ReportError(where + ' is not an object (' + section + ')');
     // No prototype, so a count named constructor or __proto__ is a count like any other
-    const out = Object.create(null);
+    const out = Object.create(null); const low = Object.create(null);
+    if (value === null || value === undefined) return [out, low];
+    if (typeof value !== 'object' || Array.isArray(value)) throw new ReportError(where + ' is not an object (' + section + ')');
     for (const [name, n] of Object.entries(value)) {
-      const b = isInt(n) ? null : bucket(n);
-      if (b !== null && !buckets.has(JSON.stringify(n))) buckets.set(JSON.stringify(n), b);
-      const k = b === null ? n : b;
+      const bounds = isInt(n) ? null : bucket(n);
+      const k = bounds === null ? n : bounds[1];
       if (!isInt(k) || k < 0 || k > MAX_COUNT) {
         throw new ReportError(where + '.' + name + ' is not a count (' + section + '): ' + JSON.stringify(n));
       }
       // -0 is zero: Python has no negative zero, and toLocaleString would print "-0"
       out[name] = k === 0 ? 0 : k;
+      if (bounds === null) continue;
+      low[name] = bounds[0];
+      if (!buckets.has(JSON.stringify(n))) buckets.set(JSON.stringify(n), bounds);
     }
-    return out;
+    return [out, low];
   }
 
   function segment(item, i, buckets) {
@@ -148,11 +170,11 @@
     else if (typeof seg === 'string') path = [seg];
     else if (Array.isArray(seg) && seg.every((s) => typeof s === 'string')) path = seg.slice();
     else throw new ReportError('body[' + i + '].segment is not a string or list of strings (section 5.2.2)');
-    return {
-      path,
-      classification: counts(item.classification, 'body[' + i + '].classification', 'section 6', buckets),
-      engagement: counts(item.engagement, 'body[' + i + '].engagement', 'section 7', buckets),
-    };
+    const [classification, placementLow] = counts(item.classification, 'body[' + i + '].classification', 'section 6', buckets);
+    const [engagement, engagementLow] = counts(item.engagement, 'body[' + i + '].engagement', 'section 7', buckets);
+    // low: under each of the two names, by count name, the lower bound of each count the report
+    // gives as a bucket string; the count itself is the string's upper bound (report.py Segment)
+    return { path, classification, engagement, low: { classification: placementLow, engagement: engagementLow } };
   }
 
   function report(obj) {
@@ -194,7 +216,7 @@
       extra_info: text(h.extra_info) || '',
       segments,
       warnings: reportWarnings(h, segments).concat(
-        buckets.size ? [[BUCKET_READ, [...buckets].map(([shown, k]) => shown + ' as ' + k).join(', ')]] : [],
+        buckets.size ? [[BUCKET_READ, [...buckets].map(([shown, [low, high]]) => shown + ' as ' + low + ' to ' + high).join(', ')]] : [],
         body.flatMap((s, i) => (s && typeof s === 'object' && typeof s.segment === 'string'
         ? [['segment is a string; section 5.2.2 says a list of strings. Read as a one-item list', 'body[' + i + ']']] : [])),
       segments.flatMap((g, i) => (g.path.length > MAX_SEGMENT_PARTS
@@ -756,9 +778,10 @@
   // A file the browser could not hand over at all (ui/app.js readAll): bytes is null
   const FILE_TOO_LARGE = 'too large for the browser to read; the command line reads it, or export a smaller mailbox';
 
-  // Counts compared without regard to key order, as Python compares dicts
+  // Counts, and the lower bounds of those given as a range, compared without regard to key
+  // order, as Python compares dicts
   const canon = (segs) => JSON.stringify(segs.map((g) => [g.path,
-    ...['classification', 'engagement'].map((a) => Object.keys(g[a]).sort().map((k) => [k, g[a][k]]))]));
+    ...[g.classification, g.engagement, g.low.classification, g.low.engagement].map((o) => Object.keys(o).sort().map((k) => [k, o[k]]))]));
   function differs(kept, dropped) {
     if (kept.version !== dropped.version) return ', version ' + (kept.version || 'none') + ' kept, version ' + (dropped.version || 'none') + ' dropped';
     return canon(kept.segments) !== canon(dropped.segments) ? ', with different counts' : ', same counts';
@@ -973,7 +996,6 @@
   const ms = (day) => Date.parse(day + 'T00:00:00Z');
   const addDays = (day, n) => new Date(ms(day) + n * DAY_MS).toISOString().slice(0, 10);
   const between = (a, b) => Math.round((ms(b) - ms(a)) / DAY_MS);
-  const fmt = (n) => n.toLocaleString('en-US');
   const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
   function names(byDay, attr, order) {
@@ -996,25 +1018,30 @@
     s.columns = names(byDay, 'classification', PLACEMENT_NAMES).map((k) => ['classification', k])
       .concat(names(byDay, 'engagement', ENGAGEMENT_NAMES).map((k) => ['engagement', k]));
 
-    // One row per segment per report day; one row per run of days with no report
+    // One row per segment per report day; one row per run of days with no report. Beside each
+    // value, low is the lower bound of a count the report gives as a range, else null.
+    const own = (counts, k) => (Object.hasOwn(counts, k) ? counts[k] : null);
     s.rows = [];
     let prev = null;
     for (const d of days) {
-      if (prev !== null && between(prev, d) > 1) s.rows.push({ day: addDays(prev, 1), until: addDays(d, -1), segment: null, values: [] });
+      if (prev !== null && between(prev, d) > 1) s.rows.push({ day: addDays(prev, 1), until: addDays(d, -1), segment: null, values: [], low: [] });
       const segments = byDay.get(d).segments;
       // A report with no segments is a day the provider reported, with nothing to count
-      if (!segments.length) s.rows.push({ day: d, until: d, segment: NO_COUNTS_ROW, values: s.columns.map(() => null) });
+      if (!segments.length) s.rows.push({ day: d, until: d, segment: NO_COUNTS_ROW, values: s.columns.map(() => null), low: s.columns.map(() => null) });
       for (const seg of segments) {
-        s.rows.push({ day: d, until: d, segment: seg.path.map((p) => p || '(blank)').join(' / ') || 'all mail', values: s.columns.map(([a, k]) => (Object.hasOwn(seg[a], k) ? seg[a][k] : null)) });
+        s.rows.push({ day: d, until: d, segment: seg.path.map((p) => p || '(blank)').join(' / ') || 'all mail',
+          values: s.columns.map(([a, k]) => own(seg[a], k)), low: s.columns.map(([a, k]) => own(seg.low[a], k)) });
       }
       prev = d;
     }
 
-    // [day offset from first, sum across segments] for each report day; null for a day whose
-    // segments do not carry the count, which is missing, not zero. So is a day when a segment
-    // leaves out a count it carries on another day: the sum of the rest is not the day's count.
-    // A segment that never carries the count, or is not in the day's report, does not do that.
-    // dayValues is each segment's count for the day, or null; series is their sum
+    // dayValues is [day offset from first, each segment's count] for each report day, a count
+    // as [count, the lower bound its report gives or null]; null for a day whose segments do not
+    // carry the count, which is missing, not zero. So is a day when a segment leaves out a count
+    // it carries on another day: the sum of the rest is not the day's count. A segment that never
+    // carries the count, or is not in the day's report, does not do that.
+    // series is [day offset, [low, high]]: the sum across segments as the report gives it, low
+    // below high only when a count came as a range.
     const valuesOf = [];
     const dayValues = (col) => {
       if (valuesOf[col]) return valuesOf[col];
@@ -1024,15 +1051,19 @@
       for (const r of byDay.values()) for (const seg of r.segments) if (has(seg)) carriers.add(JSON.stringify(seg.path));
       return (valuesOf[col] = days.map((d) => {
         const segs = byDay.get(d).segments;
-        const have = segs.filter(has).map((seg) => seg[a][k]);
+        const have = segs.filter(has).map((seg) => [seg[a][k], own(seg.low[a], k)]);
         const partial = segs.some((seg) => !has(seg) && carriers.has(JSON.stringify(seg.path)));
         return [between(s.first, d), have.length && !partial ? have : null];
       }));
     };
     const seriesOf = [];
-    const series = (col) => seriesOf[col] || (seriesOf[col] = dayValues(col).map(([x, have]) => [x, have === null ? null : have.reduce((t, v) => t + v, 0)]));
-    // The series without its missing days; a skipped day leaves a gap in the line
-    s.trend = (col) => series(col).filter((p) => p[1] !== null);
+    const series = (col) => seriesOf[col] || (seriesOf[col] = dayValues(col).map(([x, have]) => [x, have === null ? null
+      : [have.reduce((t, [v, low]) => t + (low === null ? v : low), 0), have.reduce((t, [v]) => t + v, 0)]]));
+    // The series without its missing days, each day at its high: the figure the provider sent,
+    // or the top of a range. A skipped day leaves a gap in the line.
+    s.trend = (col) => series(col).filter((p) => p[1] !== null).map(([x, v]) => [x, v[1]]);
+    // The low of each day of trend that came as a range, by day offset (summary.py Stream.lows)
+    s.lows = (col) => new Map(series(col).filter(([, v]) => v !== null && v[0] !== v[1]).map(([x, v]) => [x, v[0]]));
     // The whole series, missing days as null, for a view that tells "no count" from "no report"
     s.series = series;
 
@@ -1043,32 +1074,39 @@
     const minMove = step ? Math.min(MIN_MOVE, 2 * step) : MIN_MOVE;
     s.step = step;
 
+    // [least, most] a count can stand for (summary.py Stream.bounds). A count given as a range
+    // states its least: low. Any other bucketed count is its bucket's upper bound (section 6),
+    // so 700 in steps of 100 is 601 to 700, and 0 is 0.
+    const least = (v) => (step <= 1 || !v ? v : v - step + 1);
+    s.bounds = (v, low) => [low === null || low === undefined ? least(v) : low, v];
     // The unwanted share (summary.py Stream.share): unwanted as a part of inbox plus unwanted,
-    // as [low, high] in tenths of a percent, every share the buckets allow. Each list is one
-    // count per segment. A bucketed count is its bucket's upper bound (section 6), so 700 in
-    // steps of 100 is 601 to 700, and 0 is 0. BigInt, since 1000 times a count can pass 2^53.
+    // as [low, high] in tenths of a percent, every share the counts allow. Each list is one
+    // count per segment as its bounds. BigInt, since 1000 times a count can pass 2^53.
     const at = {};
     s.columns.forEach(([a, k], i) => { if (a === 'classification') at[k] = i; });
     s.shareCols = Object.hasOwn(at, 'inbox') && Object.hasOwn(at, 'unwanted') ? [at.inbox, at.unwanted] : null;
     // Where the share column goes: after the placement counts, before engagement
     s.shareAt = s.columns.filter(([a]) => a === 'classification').length;
-    const big = (list) => list.reduce((t, v) => t + BigInt(v), 0n);
-    const low = (v) => (step <= 1 || !v ? v : v - step + 1);
+    const big = (list, end) => list.reduce((t, v) => t + BigInt(v[end]), 0n);
     s.share = (unwanted, inbox) => {
-      const u = big(unwanted); const i = big(inbox);
+      const ul = big(unwanted, 0); const il = big(inbox, 0);
+      const u = big(unwanted, 1); const i = big(inbox, 1);
       if (u + i === 0n) return null;
-      const ul = big(unwanted.map(low)); const il = big(inbox.map(low));
       if (ul === u && il === i) {
         // Exact counts: one figure, rounded to the nearest tenth
         const t = Number((2000n * u + u + i) / (2n * (u + i)));
         return [t, t];
       }
-      return [Number((1000n * ul) / (ul + i)), Number((1000n * u + u + il - 1n) / (u + il))];
+      // The least share is the least unwanted against the most inbox, and the greatest the
+      // reverse. A count given as a range can stand for no mail at all, so the two ends where
+      // that would divide by zero are said outright: with no inbox mail the share is all of
+      // it, and with no unwanted mail none of it.
+      return [i ? Number((1000n * ul) / (ul + i)) : 1000, u ? Number((1000n * u + u + il - 1n) / (u + il)) : 0];
     };
     // One segment's share on one day; null when the row lacks either count
     s.rowShare = (row) => {
       if (!s.shareCols || !row.values.length) return null;
-      const [i, u] = s.shareCols.map((c) => row.values[c]);
+      const [i, u] = s.shareCols.map((c) => (row.values[c] === null ? null : s.bounds(row.values[c], row.low[c])));
       return i === null || u === null ? null : s.share([u], [i]);
     };
     // [day offset, the day's share] for each report day; null for a day without a whole inbox
@@ -1076,17 +1114,37 @@
     s.shareSeries = [];
     if (s.shareCols) {
       const [inbox, unwanted] = s.shareCols.map(dayValues);
-      s.shareSeries = inbox.map(([x, i], n) => [x, i === null || unwanted[n][1] === null ? null : s.share(unwanted[n][1], i)]);
+      const each = (counts) => counts.map(([v, low]) => s.bounds(v, low));
+      s.shareSeries = inbox.map(([x, i], n) => [x, i === null || unwanted[n][1] === null ? null : s.share(each(unwanted[n][1]), each(i))]);
     }
     s.shareTrend = s.shareSeries.filter((p) => p[1] !== null);
 
-    // Why no day could be held against the one before, or null when one was
-    s.notCompared = days.length < 2 ? ONE_REPORT : NOTHING_COMPARED;
+    // Whether a count moved the way its rule watches for, up for 'rise' and down for 'fall',
+    // from old to now, each a [low, high] (summary.py Stream._moved): the greater at least
+    // times/over the lesser, and minMove more, since a move of one bucket is rounding. A count
+    // given as a range can stand for anything in it, so this is true only when the two are that
+    // far apart at their nearest ends, false when they are not even at their farthest, and null
+    // when a range leaves it open. Two plain counts never leave it open.
+    const moved = (rule, old, now, [times, over]) => {
+      const [lesser, greater] = rule === 'rise' ? [old, now] : [now, old];
+      const apart = (least, most) => over * most >= times * least && most - least >= minMove;
+      if (apart(lesser[1], greater[0])) return true;
+      return apart(lesser[0], greater[1]) ? null : false;
+    };
+
+    // Why no day could be held against the one before, or null when one was. Two days are
+    // compared only when their counts settle whether there was a move (summary.py
+    // Stream.not_compared).
+    const settled = [];
     s.columns.forEach(([, k], col) => {
-      if (!CHANGES[k] || days.length < 2) return;
+      if (!CHANGES[k]) return;
       const pts = series(col);
-      if (pts.some((p, i) => i && p[1] !== null && pts[i - 1][1] !== null)) s.notCompared = null;
+      for (let i = 1; i < pts.length; i++) {
+        const old = pts[i - 1][1]; const now = pts[i][1];
+        if (old !== null && now !== null) settled.push(moved(CHANGES[k], old, now, DAY_MOVE) !== null);
+      }
     });
+    s.notCompared = days.length < 2 ? ONE_REPORT : !settled.length ? NOTHING_COMPARED : settled.includes(true) ? null : RANGE_TOO_WIDE;
 
     // Day-to-day moves big enough to look at, between one report day and the next
     const changes = [];
@@ -1098,13 +1156,11 @@
         const [x0, old] = pts[i - 1];
         const [x1, now] = pts[i];
         // Nothing is computed across a day that does not carry the count
-        if (old === null || now === null) continue;
-        // A move of one bucket is rounding (minMove)
-        let verb;
-        if (rule === 'rise' && now >= 2 * old && now - old >= minMove) verb = 'rose';
-        else if (rule === 'fall' && 2 * now <= old && old - now >= minMove) verb = 'fell';
-        else continue;
-        changes.push({ text: k + ' ' + verb + ' from ' + fmt(old) + ' on ' + addDays(s.first, x0) + ' to ' + fmt(now) + ' on ' + addDays(s.first, x1) + '.', day: addDays(s.first, x1), prev: addDays(s.first, x0), from: old, to: now, name: k, verb, col });
+        if (old === null || now === null || !moved(rule, old, now, DAY_MOVE)) continue;
+        const verb = rule === 'rise' ? 'rose' : 'fell';
+        // from and to are text, for a view that writes its own sentence: a day as spanText gives it
+        const from = spanText(old); const to = spanText(now);
+        changes.push({ text: k + ' ' + verb + ' from ' + from + ' on ' + addDays(s.first, x0) + ' to ' + to + ' on ' + addDays(s.first, x1) + '.', day: addDays(s.first, x1), prev: addDays(s.first, x0), from, to, name: k, verb, col });
       }
     });
     s.changeList = changes.sort((a, b) => cmp(a.day, b.day));
@@ -1118,18 +1174,17 @@
     s.columns.forEach(([, k], col) => {
       const rule = CHANGES[k];
       if (!rule) return;
-      const pts = s.trend(col);
-      const window = (from, to) => pts.filter(([x]) => from < x && x <= to).map((p) => p[1]).sort((a, b) => a - b);
+      const pts = series(col).filter((p) => p[1] !== null);
+      const window = (from, to) => pts.filter(([x]) => from < x && x <= to).map((p) => p[1]);
       const late = window(end - WEEK, end);
       const early = window(end - 2 * WEEK, end - WEEK);
       if (Math.min(late.length, early.length) < WEEK_DAYS) return;
-      const now = late[(late.length - 1) >> 1];
-      const old = early[(early.length - 1) >> 1];
-      let way;
-      if (rule === 'rise' && 2 * now >= 3 * old && now - old >= minMove) way = 'higher';
-      else if (rule === 'fall' && 3 * now <= 2 * old && old - now >= minMove) way = 'lower';
-      else return;
-      s.weekList.push({ text: k + ' ran ' + way + ' over the ' + WEEK + ' days to ' + s.last + ' than the ' + WEEK + ' days before: the median day was ' + fmt(now) + ', against ' + fmt(old) + '.', name: k, way, from: old, to: now, day: s.last });
+      const now = median(late);
+      const old = median(early);
+      if (!moved(rule, old, now, WEEK_MOVE)) return;
+      const way = rule === 'rise' ? 'higher' : 'lower';
+      const from = spanText(old); const to = spanText(now);
+      s.weekList.push({ text: k + ' ran ' + way + ' over the ' + WEEK + ' days to ' + s.last + ' than the ' + WEEK + ' days before: the median day was ' + to + ', against ' + from + '.', name: k, way, from, to, day: s.last });
     });
     s.weeks = s.weekList.map((c) => c.text);
 
@@ -1153,6 +1208,16 @@
     for (const t of extra) notes.push('Provider note: ' + t);
     const sdi = [...new Set(days.map((d) => byDay.get(d).sdi_used))].filter(usesSdi).sort(cmp);
     if (sdi.length) notes.push('SDI used: ' + sdi.join(', '));
+    // [day, low, high] of each count a report gives as a range, by day, then segment, then
+    // column (summary.py Stream.ranged)
+    s.ranged = days.flatMap((d) => byDay.get(d).segments.flatMap((seg) => s.columns
+      .filter(([a, k]) => Object.hasOwn(seg.low[a], k)).map(([a, k]) => [d, seg.low[a][k], seg[a][k]])));
+    if (s.ranged.length) {
+      const [, low, high] = s.ranged[0];
+      const on = new Set(s.ranged.map(([d]) => d)).size;
+      notes.push('A count came as a range, such as ' + fmt(low) + ' to ' + fmt(high) + ', on ' + on + ' of ' + days.length + ' report day' + (days.length === 1 ? '' : 's') +
+        ": a volume under the provider's smallest bucket (section 6). Trends are drawn at the top of the range, and a change is called only when the whole range supports it.");
+    }
     s.notes = notes;
     return s;
   }
@@ -1192,7 +1257,7 @@
         columns: s.columns.map(([, k]) => k),
         days: s.days.map((d) => {
           const r = s.byDay.get(d);
-          return { day: d, version: r.version, segments: r.segments.map((g) => ({ segment: g.path, classification: g.classification, engagement: g.engagement })) };
+          return { day: d, version: r.version, segments: r.segments.map((g) => ({ segment: g.path, classification: g.classification, engagement: g.engagement, low: g.low })) };
         }),
         step: s.step,
         unwanted_share: s.shareTrend.map(([x, [lo, hi]]) => ({ day: addDays(s.first, x), low: lo / 10, high: hi / 10 })),
@@ -1206,7 +1271,8 @@
 
   // ---- render.py (Markdown; the page draws its own view) ----
 
-  const n = (v) => (v === null ? '' : fmt(v));
+  // A table cell: blank for a count the report does not carry
+  const n = (v, low) => (v === null ? '' : countText(v, low));
   // CommonMark section 2.1 ends a line at LF, CR or CRLF; U+2028 and U+2029 are line breaks to
   // other readers. Each becomes one space, so provider text cannot split a table row.
   const md = (t) => t.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r\n|[\r\n\u2028\u2029]/g, ' ');
@@ -1219,7 +1285,7 @@
   // when the stream has one (render.py _headers, _cells, _trends)
   const withShare = (s, list, extra) => (s.shareCols ? [...list.slice(0, s.shareAt), extra, ...list.slice(s.shareAt)] : list);
   const headers = (s) => withShare(s, s.columns.map(([, k]) => k), SHARE);
-  const cells = (s, row) => withShare(s, row.values.map(n), shareText(s.rowShare(row)));
+  const cells = (s, row) => withShare(s, row.values.map((v, c) => n(v, row.low[c])), shareText(s.rowShare(row)));
   // The share's line runs through the middle of its range
   const trends = (s) => withShare(s, s.columns.map((_, i) => s.trend(i)), s.shareTrend.map(([x, [lo, hi]]) => [x, lo + hi]));
 
@@ -1341,7 +1407,7 @@ tr.gap td{background:var(--gap);color:var(--muted)}tr.trend td{border-bottom:2px
     return 'parse_failed';
   }
 
-  const APRF = { SHARE, shareText, headers, cells, sortFiles, pastedName, DRAFT, CAVEAT, NO_COUNTS, WARNINGS_NOTE, grouped, warningText, copiesLine, ReportError, parse, load, wanted, streams, toDict, toMarkdown, toHtml, span, rowDay, plural, fmt, addDays, dayOffset: between, skipCode };
+  const APRF = { SHARE, shareText, countText, headers, cells, sortFiles, pastedName, DRAFT, CAVEAT, NO_COUNTS, WARNINGS_NOTE, grouped, warningText, copiesLine, ReportError, parse, load, wanted, streams, toDict, toMarkdown, toHtml, span, rowDay, plural, fmt, addDays, dayOffset: between, skipCode };
   root.APRF = APRF;
   if (typeof module !== 'undefined' && module.exports) module.exports = APRF;
 })(typeof window !== 'undefined' ? window : globalThis);

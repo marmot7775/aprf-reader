@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from . import __version__
 from .load import Loaded
 from .report import DRAFT
-from .summary import SHARE, Row, Stream, copies_line, grouped, share_text, streams
+from .summary import SHARE, Row, Stream, copies_line, count_text, grouped, share_text, streams
 
 WARNINGS_NOTE = "Read anyway. Each names the draft section it departs from, or the case the draft leaves open."
 
@@ -33,8 +33,9 @@ CAVEAT = (
 )
 
 
-def _n(v: int | None) -> str:
-    return "" if v is None else f"{v:,}"
+def _n(v: int | None, low: int | None = None) -> str:
+    """A table cell: blank for a count the report does not carry."""
+    return "" if v is None else count_text(v, low)
 
 
 # CommonMark section 2.1 ends a line at LF, CR or CRLF; U+2028 and U+2029 are line breaks to
@@ -82,7 +83,7 @@ def _headers(s: Stream) -> list[str]:
 
 
 def _cells(s: Stream, row: Row) -> list[str]:
-    out = [_n(v) for v in row.values]
+    out = [_n(v, low) for v, low in zip(row.values, row.low, strict=True)]
     if s.share_cols:
         out.insert(s.share_at, share_text(s.row_share(row)))
     return out
@@ -93,6 +94,14 @@ def _trends(s: Stream) -> list[list[tuple[int, int]]]:
     out = [s.trend(i) for i in range(len(s.columns))]
     if s.share_cols:
         out.insert(s.share_at, [(x, lo + hi) for x, (lo, hi) in s.share_trend])
+    return out
+
+
+def _lows(s: Stream) -> list[dict[int, int]]:
+    """Beside each line of _trends: the low of each of its days that came as a range."""
+    out = [s.lows(i) for i in range(len(s.columns))]
+    if s.share_cols:
+        out.insert(s.share_at, {})
     return out
 
 
@@ -246,8 +255,9 @@ def _bars(points: list[tuple[int, int]], width: int, days: int, bars: str = BARS
     return "".join(" " if v is None else bars[min(7, v * 7 // top)] if v else bars[0] for v in cells)
 
 
-def _spread(points: list[tuple[int, int]], reports: int) -> str:
-    lo, hi = min(v for _, v in points), max(v for _, v in points)
+def _spread(points: list[tuple[int, int]], reports: int, lows: dict[int, int]) -> str:
+    """The least and the most over the days; a day that came as a range reaches down to its low."""
+    lo, hi = min(lows.get(x, v) for x, v in points), max(v for _, v in points)
     if lo == hi:
         # "every day" only when every report carries the count
         return f"{lo:,}" if len(points) == 1 else f"{lo:,} every day" if len(points) == reports else f"{lo:,} when reported"
@@ -289,13 +299,13 @@ def to_terminal(loaded: Loaded, color: bool = True, width: int = 100, plain: boo
             out += ["  " + st.dim(NO_COUNTS), ""]
             continue
         nw = max([len(n) for n in names] + [5])
-        trends = _trends(s)
+        trends, lows = _trends(s), _lows(s)
         span = (s.last - s.first).days
         on = lambda x: "" if x == span else f" on {_date(s.first + timedelta(x))}"
         # A count the latest report does not carry is dated with the day it was last reported
         # A column with no points: on every day some segment left the count out (Stream._series)
-        latest = [f"{t[-1][1]:,}" + on(t[-1][0]) if t else "" for t in trends]
-        ranges = [_spread(t, len(s.by_day)) if t else "" for t in trends]
+        latest = [count_text(t[-1][1], low.get(t[-1][0])) + on(t[-1][0]) if t else "" for t, low in zip(trends, lows)]
+        ranges = [_spread(t, len(s.by_day), low) if t else "" for t, low in zip(trends, lows)]
         if s.share_cols and s.share_trend:
             # The share's own text: its latest range, and the span every day's range lies in
             x, last = s.share_trend[-1]

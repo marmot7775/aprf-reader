@@ -209,19 +209,22 @@ def test_deep_items_keep_their_place_among_other_values():
 
 # ---- bucket strings: section 6 of -02, a count below the smallest bucket as "0-1000" ----
 
-BUCKET_READ = "count is a bucket string (section 6); read as the bucket's upper bound"
+BUCKET_READ = "count is a bucket string (section 6); read as that range"
 
 
-def test_bucket_string_is_read_as_its_upper_bound(tmp_path):
+def test_bucket_string_is_read_as_the_range_it_names(tmp_path):
     body = [{"segment": ["a"], "classification": {"inbox": "0-1000", "unwanted": "0-1000"}, "engagement": {"positive": 3}},
             {"segment": ["b"], "classification": {"inbox": 5000, "unwanted": "0-100"}, "engagement": {"negative": "0-10"}}]
     p = put(tmp_path / "r.json", rep(0, body))
     loaded = load([p])
     assert loaded.skipped == []
     seg = loaded.reports[0].segments
+    # The count is the upper bound, as for any bucket, and the lower bound is kept beside it
     assert seg[0].classification == {"inbox": 1000, "unwanted": 1000} and seg[0].engagement == {"positive": 3}
+    assert seg[0].low == {"classification": {"inbox": 0, "unwanted": 0}, "engagement": {}}
     assert seg[1].classification == {"inbox": 5000, "unwanted": 100} and seg[1].engagement == {"negative": 10}
-    assert loaded.warnings == [(BUCKET_READ, '"0-1000" as 1000, "0-100" as 100, "0-10" as 10', str(p))]
+    assert seg[1].low == {"classification": {"unwanted": 0}, "engagement": {"negative": 0}}
+    assert loaded.warnings == [(BUCKET_READ, '"0-1000" as 0 to 1000, "0-100" as 0 to 100, "0-10" as 0 to 10', str(p))]
     check([p])
 
 

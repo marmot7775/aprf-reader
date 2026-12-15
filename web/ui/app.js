@@ -193,12 +193,17 @@
     const x = (d) => L + (oneDay ? (W - L - R) / 2 : (d / span) * (W - L - R));
     const y = (v) => T + (1 - v / top) * (H - T - B);
     const svg = s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', tabindex: '0' });
-    const latest = pts[pts.length - 1][1];
+    // A day that came as a range, the provider's lowest bucket, is drawn at the top of the range
+    // and written out whole: "0 to 1,000"
+    const lows = stream.lows(col);
+    const low = ([dx, v]) => (lows.has(dx) ? lows.get(dx) : v);
+    const text = (p) => APRF.countText(p[1], low(p));
+    const latest = text(pts[pts.length - 1]);
     // The day the latest value belongs to, which is not the stream's last day when the count
     // stopped being reported
     const latestDay = APRF.addDays(stream.first, pts[pts.length - 1][0]);
     const stopped = latestDay !== stream.last;
-    svg.setAttribute('aria-label', name + ' per day from ' + range(stream.first, stream.last) + '. ' + (stopped ? 'Last reported ' : 'Latest ') + APRF.fmt(latest) + ' on ' + when(latestDay, true) + '. Use the arrow keys to read each day.');
+    svg.setAttribute('aria-label', name + ' per day from ' + range(stream.first, stream.last) + '. ' + (stopped ? 'Last reported ' : 'Latest ') + latest + ' on ' + when(latestDay, true) + '. Use the arrow keys to read each day.');
 
     for (const v of [0, top / 2, top]) {
       svg.append(s('line', { class: 'grid', x1: L, x2: W - R, y1: y(v), y2: y(v) }));
@@ -212,6 +217,20 @@
         svg.append(s('rect', { class: 'gapband', x: x(pts[i - 1][0] + 0.5), y: T, width: Math.max(1, x(pts[i][0] - 0.5) - x(pts[i - 1][0] + 0.5)), height: H - T - B }));
       }
     }
+    // The range itself is shaded, between each day's low and the line: one shape per run of
+    // days in a row, and a bar for a day by itself, which would have no width
+    let run = [];
+    const shade = () => {
+      if (run.some((p) => lows.has(p[0]))) {
+        const edge = (list, end) => list.map((p) => x(p[0]).toFixed(1) + ',' + y(end(p)).toFixed(1));
+        svg.append(run.length > 1
+          ? s('polygon', { class: 'area', points: edge(run, (p) => p[1]).concat(edge([...run].reverse(), low)).join(' ') })
+          : s('rect', { class: 'area', x: x(run[0][0]) - 4, y: y(run[0][1]), width: 8, height: y(low(run[0])) - y(run[0][1]) }));
+      }
+      run = [];
+    };
+    pts.forEach((p, i) => { if (i && p[0] - pts[i - 1][0] > 1) shade(); run.push(p); });
+    shade();
     let d = '';
     pts.forEach(([dx, v], i) => { d += (i && dx - pts[i - 1][0] === 1 ? 'L' : 'M') + x(dx).toFixed(1) + ',' + y(v).toFixed(1); });
     if (pts.length === 1 || pts.some((p, i) => i && p[0] - pts[i - 1][0] > 1)) {
@@ -251,7 +270,7 @@
       cross.setAttribute('x1', x(at)); cross.setAttribute('x2', x(at)); cross.setAttribute('visibility', 'visible');
       if (p) { dot.setAttribute('cx', x(at)); dot.setAttribute('cy', y(p[1])); dot.setAttribute('visibility', 'visible'); } else dot.setAttribute('visibility', 'hidden');
       // A day can have a report that does not carry this count
-      const value = p ? APRF.fmt(p[1]) : stream.byDay.has(day) ? 'no count' : 'no report';
+      const value = p ? text(p) : stream.byDay.has(day) ? 'no count' : 'no report';
       tip.replaceChildren(h('b', {}, value), h('span', {}, when(day, true)));
       if (announce) said.textContent = name + ', ' + when(day, true) + ': ' + value;
       tip.hidden = false;
@@ -288,15 +307,14 @@
       show(next[0], true);
     });
 
-    const vals = pts.map((p) => p[1]);
     // "Daily" only when every report carries the count
     const reports = stream.days.length;
     const carried = pts.length === reports ? '' : ', on ' + pts.length + ' of ' + APRF.plural(reports, 'report');
-    const sub = pts.length > 1 ? (carried ? 'Range ' : 'Daily range ') + APRF.fmt(Math.min(...vals)) + ' to ' + APRF.fmt(Math.max(...vals)) + carried
+    const sub = pts.length > 1 ? (carried ? 'Range ' : 'Daily range ') + APRF.fmt(Math.min(...pts.map(low))) + ' to ' + APRF.fmt(Math.max(...pts.map((p) => p[1]))) + carried
       : reports > 1 ? 'One day' + carried : 'One day so far';
     return h('figure', { class: 'chart', style: 'margin:0' },
       h('p', { class: 'name' }, name),
-      h('p', { class: 'latest' }, APRF.fmt(latest), ' ', h('small', {}, (stopped ? 'last reported ' : 'on ') + when(latestDay))),
+      h('p', { class: 'latest' }, latest, ' ', h('small', {}, (stopped ? 'last reported ' : 'on ') + when(latestDay))),
       h('p', { class: 'sub' }, sub),
       svg, tip, said);
   }
@@ -374,8 +392,8 @@
     const cap = (name) => name[0].toUpperCase() + name.slice(1);
     const changes = st.changeList.length || st.weekList.length
       ? h('ul', { class: 'changes' },
-          st.changeList.map((c) => look(cap(c.name) + ' ' + c.verb, ' from ' + APRF.fmt(c.from) + ' on ' + when(c.prev) + ' to ' + APRF.fmt(c.to) + ' on ' + when(c.day, true) + '.')),
-          st.weekList.map((c) => look(cap(c.name) + ' ran ' + c.way, ' over the 7 days to ' + when(c.day, true) + ' than the 7 days before: the median day was ' + APRF.fmt(c.to) + ', against ' + APRF.fmt(c.from) + '.')))
+          st.changeList.map((c) => look(cap(c.name) + ' ' + c.verb, ' from ' + c.from + ' on ' + when(c.prev) + ' to ' + c.to + ' on ' + when(c.day, true) + '.')),
+          st.weekList.map((c) => look(cap(c.name) + ' ran ' + c.way, ' over the 7 days to ' + when(c.day, true) + ' than the 7 days before: the median day was ' + c.to + ', against ' + c.from + '.')))
       // No changes is only steady when something was compared
       : st.notCompared ? h('ul', { class: 'changes' }, h('li', {}, h('span', { class: 'chip none' }, icon(ICON.none), 'Not checked'), h('span', {}, st.notCompared)))
       : h('ul', { class: 'changes' }, h('li', {}, h('span', { class: 'chip ok' }, icon(ICON.ok), 'Steady'), h('span', {}, 'No big day-to-day moves in inbox, unwanted, or negative counts.')));

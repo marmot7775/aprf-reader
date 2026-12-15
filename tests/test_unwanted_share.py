@@ -48,7 +48,8 @@ def test_bucketed_counts_give_every_share_the_buckets_allow(tmp_path):
 def test_the_true_share_is_always_inside_the_range(tmp_path):
     # Every pair of real counts that rounds up to these buckets
     _, s = stream(tmp_path, [rep(0, [one(300, 200)])])
-    lo, hi = s.share([200], [300])
+    assert (s.bounds(200), s.bounds(300)) == ((101, 200), (201, 300))
+    lo, hi = s.share([s.bounds(200)], [s.bounds(300)])
     for u in range(101, 201):
         for i in range(201, 301):
             assert lo <= 1000 * u / (u + i) <= hi
@@ -94,7 +95,7 @@ def test_a_day_missing_a_count_has_no_share_and_other_placement_counts_stay_out(
     loaded, s = stream(tmp_path, [rep(0, [one(900, 100, promotional=5000)]),
                                   rep(1, [{"classification": {"inbox": 900}}])])
     # promotional is not part of the share: it is unwanted of inbox plus unwanted
-    assert s.share_series[0][1] == s.share([100], [900]) and s.share_series[1] == (1, None)
+    assert s.share_series[0][1] == s.share([s.bounds(100)], [s.bounds(900)]) and s.share_series[1] == (1, None)
     md = to_markdown(loaded)
     # The share sits after every placement count, before engagement
     assert "| inbox | unwanted | promotional | unwanted share |" in md
