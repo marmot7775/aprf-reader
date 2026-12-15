@@ -89,3 +89,12 @@ def test_flags_that_do_not_go_together(tmp_path, capsys):
     # An unwritable --seen is found before any reading
     assert main([str(p), "--check", "--seen", str(tmp_path / "nowhere" / "seen.txt")]) == 2
     assert "cannot write" in capsys.readouterr().err
+
+
+def test_a_slow_climb_over_two_weeks_is_news(tmp_path):
+    """No day doubles, so there is no day-to-day change; the week against the week before
+    is the only finding, and it is dated by the last report."""
+    loaded = load([put(tmp_path, {d: 300 + 40 * d for d in range(14)})])
+    lines = alerts(loaded, date(2026, 10, 15), 3, gaps=False)
+    assert len(lines) == 1 and lines[0].startswith(NAME + "unwanted ran higher over the 7 days to 2026-10-14")
+    assert alerts(loaded, date(2026, 10, 25), 3, gaps=False) == []
