@@ -41,6 +41,7 @@ aprf-reader reports/ --markdown           # Markdown with daily tables
 aprf-reader reports/ --html summary.html  # and a page you can open or share
 aprf-reader reports/ --json               # the summary as data, for scripts
 aprf-reader --imap imap.gmail.com --user you@gmail.com --folder APRF
+aprf-reader reports/ --check              # only what is new, for a daily run
 ```
 
 In a terminal you get an overview: for each stream, each count's latest value,
@@ -107,6 +108,35 @@ count of 0 is read as none. Other placement counts, such as a provider's own
 they count actions taken that day on mail from any day. `--json` carries the
 share per day as `unwanted_share`, with `low` and `high` in percent, and the
 step as `step`.
+
+### A daily check
+
+`--check` prints only what is new, one line each, and nothing when there is
+nothing, so a daily run from cron sends mail only when there is something to
+read:
+
+```bash
+0 9 * * * APRF_IMAP_PASSWORD=... aprf-reader --imap imap.gmail.com --user you@gmail.com --folder APRF --check --seen ~/.aprf-seen
+```
+
+It reports three things from the last 3 days (`--within DAYS` for more or
+fewer): a change worth a look, a week that ran higher or lower than the week
+before, and a run of days with no report. The exit status is 3 when it
+printed anything, 0 when it did not, and 2 when it could not read or write
+something.
+
+A provider sends the report for a day on the day after, so a day counts as
+missed once it is two days old. A provider also sends nothing for a day with
+no mail, so a missing report is a question, not a fault; `--ignore-gaps`
+leaves those lines out. A run of missing days is one line, dated by its first
+day, however long it gets.
+
+Without `--seen`, a finding is printed on each run while it is inside the
+window. `--seen FILE` keeps the lines already printed in that file and does
+not print them again. The week-on-week line names the last report's day, so
+it comes back each day the week still runs higher or lower. `--check` does
+not go with `--json` or `--markdown`; `--md PATH` and `--html PATH` still
+write their files beside it.
 
 A change in the report's `version` field is called out, since the draft uses it
 to mark a change in what a category counts. A version that goes missing, or
