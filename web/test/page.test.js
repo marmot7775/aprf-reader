@@ -132,6 +132,49 @@ test('the unwanted share gets its own tile, a range for bucketed counts', async 
   assert.ok(cells.includes('3.8 to 4.9%') && cells.includes('9.0 to 10.0%'));
 });
 
+// Section 6 of -02: a count under the provider's smallest bucket comes as a range, "0-1000"
+test('a count given as a range is written out whole, and its chart is shaded down to the low', async () => {
+  const p = page();
+  const day = (d, unwanted) => rep(d, [{ classification: { inbox: 2500, unwanted } }]);
+  await p.paste(JSON.stringify([day(0, '0-1000'), day(1, '0-1000'), day(2, 2300)]));
+  const unwanted = byName(p, 'unwanted');
+  assert.equal(unwanted.kids[1].textContent, '2,300 on Oct 3');
+  // The least over the days is the low of a range, not its top
+  assert.equal(unwanted.kids[2].textContent, 'Daily range 0 to 2,300');
+  const svg = unwanted.all((el) => el.tagName === 'svg')[0];
+  // One shape over the three days in a row: along the line left to right, then back along
+  // the lows. The axis tops out at 4,000, so 1,000 is at 77, 2,300 at 47.1 and 0 at 100.
+  const areas = svg.all((el) => el.attrs.class === 'area');
+  assert.deepEqual(areas.map((el) => [el.tagName, el.attrs.points]), [['polygon', '34.0,77.0 163.0,77.0 292.0,47.1 292.0,47.1 163.0,100.0 34.0,100.0']]);
+  // The line still runs along the top of the range
+  assert.equal(svg.all((el) => el.attrs.class === 'line')[0].attrs.d, 'M34.0,77.0L163.0,77.0L292.0,47.1');
+  const tip = unwanted.all((el) => el.className === 'tip')[0];
+  const at = (d) => { svg.fire('pointermove', { clientX: 34 + (d / 2) * 258 }); return tip.kids.map((k) => k.textContent); };
+  assert.deepEqual(at(0), ['0 to 1,000', 'Oct 1, 2026']);
+  assert.deepEqual(at(2), ['2,300', 'Oct 3, 2026']);
+  const lines = p.$('results').all((el) => el.tagName === 'li').map((el) => el.textContent);
+  assert.ok(lines.includes('LookUnwanted rose from between 0 and 1,000 on Oct 2 to 2,300 on Oct 3, 2026.'), lines.join(' | '));
+  const cells = p.$('results').all((el) => el.tagName === 'td').map((el) => el.textContent);
+  assert.ok(cells.includes('0 to 1,000') && cells.includes('0.0 to 29.5%'));
+  // A count sent as numbers has nothing to shade
+  assert.equal(byName(p, 'inbox').all((el) => el.attrs.class === 'area').length, 0);
+});
+
+test('one report under the smallest bucket shows the range, with a bar for the one day', async () => {
+  const p = page();
+  await p.paste(JSON.stringify(rep(0, [{ classification: { inbox: '0-100', unwanted: '0-100' } }])));
+  const inbox = byName(p, 'inbox');
+  assert.equal(inbox.kids[1].textContent, '0 to 100 on Oct 1');
+  assert.equal(inbox.kids[2].textContent, 'One day so far');
+  const svg = inbox.all((el) => el.tagName === 'svg')[0];
+  assert.match(svg.attrs['aria-label'], /Latest 0 to 100 on Oct 1, 2026\./);
+  // One day has no width to shade, so a bar: from the top of the range, 100, to its low, 0
+  const bars = svg.all((el) => el.attrs.class === 'area');
+  assert.deepEqual(bars.map((el) => [el.tagName, el.attrs.x, el.attrs.y, el.attrs.width, el.attrs.height]), [['rect', '159', '8', '8', '92']]);
+  // Anything from none of the mail to all of it
+  assert.equal(byName(p, 'unwanted share').kids[1].textContent, '0.0 to 100.0% on Oct 1');
+});
+
 test('no share tile without both an inbox and an unwanted count', async () => {
   const p = page();
   await p.paste(JSON.stringify([rep(0, [{ classification: { inbox: 700 } }])]));

@@ -42,6 +42,19 @@ test('a version that appears or goes missing is not called a version change', as
   }
 });
 
+// Section 6 of -02: a count under the provider's smallest bucket comes as a range, "0-1000"
+test('a change gives its two days as text, a day with a range as "between"', async () => {
+  const day = (d, unwanted) => rep(d, [{ classification: { inbox: 5000, unwanted } }]);
+  const loaded = await load(file('r.json', [day(0, '0-1000'), day(1, 2300), day(2, '0-1000')]));
+  const [s] = APRF.streams(loaded.reports);
+  assert.deepEqual(s.changeList.map((c) => [c.name, c.verb, c.from, c.to]), [['unwanted', 'rose', 'between 0 and 1,000', '2,300']]);
+  // The trend runs along the top of each range; lows holds the other end, by day offset
+  assert.deepEqual(s.trend(1), [[0, 1000], [1, 2300], [2, 1000]]);
+  assert.deepEqual([...s.lows(1)], [[0, 0], [2, 0]]);
+  assert.equal(APRF.countText(1000, 0), '0 to 1,000');
+  assert.equal(APRF.countText(1000, null), '1,000');
+});
+
 // Section 5.2.2 lets a generator leave classification or engagement out of a segment
 const seg = (name, inbox) => Object.assign({ segment: [name], engagement: { negative: 0 } }, inbox === null ? {} : { classification: { inbox, unwanted: 0 } });
 

@@ -13,7 +13,7 @@ Two ways to use it, with the same results:
   paste your reports on the page.
 - **On the command line:** `pipx install aprf-reader`.
 
-**Status: 0.10, beta.** Reads reports in the format of draft-ietf-mailmaint-aprf-02.
+**Status: 0.11, beta.** Reads reports in the format of draft-ietf-mailmaint-aprf-02.
 
 ## What APRF is
 
@@ -93,6 +93,17 @@ amount. Each week needs four days that carry the count, and the median of an
 even number of days is the lower middle one. With one report, or no inbox, unwanted or
 negative count on two reports in a row, nothing was compared, and the reader
 says so rather than calling the stream steady.
+A count given as a range, such as `0-1000` (see
+[Checking against the draft](#checking-against-the-draft)), can stand for
+anything in it, so a change is called only when the whole range supports it:
+`0-1000` followed by 2,300 is a rise, and no unwanted mail one day and
+`0-1000` the next is not. Two days count as compared only when the range
+settles it one way or the other. The same range twice in a row settles it
+when no two counts inside it are a change apart, as in `0-100` where the
+least move is 200. It settles nothing when two are, as in `0-1000`, so a
+stream of only those is not called steady. A week with such days has a median
+day that is a range as well, from the middle of the days' lows to the middle
+of their highs.
 Where a stream has both an inbox and an unwanted count, the reader adds the
 unwanted share: unwanted as a part of inbox plus unwanted, per segment and day
 in the tables, and per day as a trend. A bucketed count is its bucket's upper
@@ -103,11 +114,15 @@ small sender's range is wide, because the buckets hide more of a small count.
 Exact counts give one figure. The bucket size is taken to be the stream's
 step, as above; that is the real size or a multiple of it, so the range is
 never too narrow, unless a provider uses larger buckets for larger counts. A
-count of 0 is read as none. Other placement counts, such as a provider's own
+count of 0 is read as none. A count given as a range is taken at its word,
+whatever the step: inbox `0-100` beside unwanted `0-100` is a share of 0.0 to
+100.0%, since such a report does not say where the mail went. Other
+placement counts, such as a provider's own
 `promotional`, are left out of the share, and engagement counts get none:
 they count actions taken that day on mail from any day. `--json` carries the
 share per day as `unwanted_share`, with `low` and `high` in percent, and the
-step as `step`.
+step as `step`. Each segment in `--json` has a `low` beside its counts: the
+lower bound of each count its report gave as a range, under the same names.
 
 ### A daily check
 
@@ -154,6 +169,9 @@ first appears, is noted as that and not as a change.
   they are a signal, not exact rates.
 - Give the unwanted share, unwanted as a part of inbox plus unwanted, as the
   range those buckets allow, and as one figure when the counts are exact.
+- Read a small sender's report for what it says. A count under the provider's
+  smallest bucket comes as a range, and the reader keeps it one: in the
+  tables, in the unwanted share, and in what it calls a change.
 - Write a Markdown summary and a single self-contained HTML page you can open
   or share. The command line tool sends nothing anywhere; with `--imap` it
   only talks to the mail server you name.
@@ -194,7 +212,7 @@ the draft. On the web page, Copy for a draft review copies them as text.
 | A name or subject that writes `/` or `*` some other way, as a file name must | 8 is silent |
 | A name or subject that stands in for the whole of a rolled-up domain | 8 is silent |
 | A segment with more than four parts | 4.3 |
-| A count given as a bucket string such as `0-1000` (read as the bucket's upper bound) | 6 |
+| A count given as a bucket string such as `0-1000` (read as that range, 0 to 1,000) | 6 |
 | The same day twice from one provider | 8.2 |
 
 The `sdi` value is a header field name, a comma and one separator, which
@@ -202,10 +220,15 @@ section 4.3 says MUST be a printable ASCII character other than `;`, `=` and
 `,`. A value in that form is shown whole, hyphen separator included.
 
 Section 6 of -02 says a provider that saw less than its smallest bucket
-SHOULD send a string naming that bucket, such as `"inbox": "0-1000"`. Section
-6 also suggests the upper bound as a bucket's value, so the reader counts
-`0-1000` as 1,000 and says so in a warning. The working group is still
-deciding between strings, a fixed number and other forms, so this may change.
+SHOULD send a string naming that bucket, such as `"inbox": "0-1000"`. The
+reader keeps both ends. Tables show `0 to 1,000`, and the unwanted share is
+worked out from 0 as well as from 1,000. A trend is drawn at 1,000, the top of
+the range, as section 6 suggests for any bucket; the terminal overview and the
+page's charts give the whole range beside it. A stream with such a count says
+so in a note, with how many of its days have one. The warning stays: the draft
+gives one example and no grammar, and the working group is still deciding
+between strings, a fixed number and other forms, so this may change. Only the
+example's form is read: two whole numbers, the lower first, one hyphen between.
 
 Comcast's beta sends `sdi_used` as ` - N/A - Beta - Not in use` and a source
 of `Comcast/Xfinity`, so its reports carry the `sdi_used` warning, and a
@@ -257,7 +280,8 @@ report are treated as the same day. This gets revisited when -02 lands.
 - **A missing `source` or `version`:** the report is still read, with a
   warning that names the field; a missing `source` shows as `unknown`.
 - **Counts:** whole numbers only. `100.0` reads as 100; `"100"` and negative
-  numbers are refused.
+  numbers are refused. The one string read is a bucket string, such as
+  `"0-1000"`, which is a range and is kept as one.
 
 ## How the web page is built
 

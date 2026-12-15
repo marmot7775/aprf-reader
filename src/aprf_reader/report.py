@@ -52,6 +52,9 @@ class Segment:
     # Provider-defined names (inbox, unwanted, ...) to bucket upper bounds
     classification: dict[str, int] = field(default_factory=dict)
     engagement: dict[str, int] = field(default_factory=dict)
+    # Under "classification" and "engagement", by name: the lower bound of each count the report
+    # gives as a bucket string ("0-1000", section 6). The count itself is the string's upper bound.
+    low: dict[str, dict[str, int]] = field(default_factory=lambda: {"classification": {}, "engagement": {}})
 
 
 @dataclass(frozen=True)
@@ -136,20 +139,22 @@ def _int(v: object) -> int | None:
 
 
 # Section 6 of -02: when a provider saw less than its smallest bucket, the count "SHOULD contain a
-# string that demonstrates that lowest bucket", as "inbox": "0-1000". Section 6 also suggests the
-# upper bound of a bucket as its value, so such a count is read as its upper bound, with a warning.
+# string that demonstrates that lowest bucket", as "inbox": "0-1000". Such a count is read as the
+# range it names, with a warning: the upper bound is the count, as section 6 suggests for any
+# bucket, and the lower bound is kept beside it (Segment.low), so nothing downstream takes the
+# upper bound for a number the provider counted.
 # The list is still settling the form (all strings, a fixed 100, or 1), so the whole rule lives in
 # BUCKET and _bucket here and in aprf.js BUCKET and bucket.
 BUCKET = re.compile(r"(0|[1-9][0-9]{0,15})-(0|[1-9][0-9]{0,15})")
-BUCKET_READ = "count is a bucket string (section 6); read as the bucket's upper bound"
+BUCKET_READ = "count is a bucket string (section 6); read as that range"
 
 
-def _bucket(v: object) -> int | None:
-    """The upper bound of a bucket string such as "0-1000"; None for anything else."""
+def _bucket(v: object) -> tuple[int, int] | None:
+    """(lower bound, upper bound) of a bucket string such as "0-1000"; None for anything else."""
     m = BUCKET.fullmatch(v) if isinstance(v, str) else None
     if m is None or int(m[1]) > int(m[2]):
         return None
-    return int(m[2])
+    return int(m[1]), int(m[2])
 
 
 _INDEX = re.compile(r"0|[1-9][0-9]{0,9}")
@@ -203,26 +208,30 @@ def _shown(v: object) -> str:
     return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
 
 
-def _counts(value: object, where: str, section: str, buckets: dict[str, int]) -> dict[str, int]:
-    """Counts by name. A bucket string goes into buckets, as shown, with the count it is read as."""
+def _counts(value: object, where: str, section: str,
+            buckets: dict[str, tuple[int, int]]) -> tuple[dict[str, int], dict[str, int]]:
+    """(counts by name, the lower bound of each count given as a bucket string). A bucket string
+    also goes into buckets, as shown, with the bounds it is read as."""
     if value is None:
-        return {}
+        return {}, {}
     if not isinstance(value, dict):
         raise ReportError(f"{where} is not an object ({section})")
-    out = {}
+    out, low = {}, {}
     # In the page's order, so when two counts are bad both readers name the same one
     for name in _js_keys(value):
         n = value[name]
         k = _int(n)
-        if k is None and (k := _bucket(n)) is not None:
-            buckets.setdefault(_shown(n), k)
+        if k is None and (bounds := _bucket(n)) is not None:
+            # The count is the bucket's upper bound; its lower bound is kept beside it
+            low[str(name)], k = bounds
+            buckets.setdefault(_shown(n), bounds)
         if k is None or k < 0 or k > MAX_COUNT:
             raise ReportError(f"{where}.{name} is not a count ({section}): {_shown(n)}")
         out[str(name)] = k
-    return out
+    return out, low
 
 
-def _segment(item: object, i: int, buckets: dict[str, int]) -> Segment:
+def _segment(item: object, i: int, buckets: dict[str, tuple[int, int]]) -> Segment:
     if not isinstance(item, dict):
         raise ReportError(f"body[{i}] is not an object (section 5.2.2)")
     seg = item.get("segment")
@@ -235,11 +244,9 @@ def _segment(item: object, i: int, buckets: dict[str, int]) -> Segment:
         path = tuple(seg)
     else:
         raise ReportError(f"body[{i}].segment is not a string or list of strings (section 5.2.2)")
-    return Segment(
-        path,
-        _counts(item.get("classification"), f"body[{i}].classification", "section 6", buckets),
-        _counts(item.get("engagement"), f"body[{i}].engagement", "section 7", buckets),
-    )
+    placement, placement_low = _counts(item.get("classification"), f"body[{i}].classification", "section 6", buckets)
+    engagement, engagement_low = _counts(item.get("engagement"), f"body[{i}].engagement", "section 7", buckets)
+    return Segment(path, placement, engagement, {"classification": placement_low, "engagement": engagement_low})
 
 
 def _text(value: object) -> str | None:
@@ -303,7 +310,7 @@ def _report(obj: object) -> Report:
     body = obj.get("body", [])
     if not isinstance(body, list):
         raise ReportError("body is not a list of segments (section 5.2.2)")
-    buckets: dict[str, int] = {}
+    buckets: dict[str, tuple[int, int]] = {}
     segments = tuple(_segment(s, i, buckets) for i, s in enumerate(body))
     source, version = _header_text(h, "source"), _header_text(h, "version")
     sdi = _text(h.get("sdi_used")) or ""
@@ -321,7 +328,8 @@ def _report(obj: object) -> Report:
         extra_info=_text(h.get("extra_info")) or "",
         segments=segments,
         warnings=_warnings(h, segments) + (
-            ((BUCKET_READ, ", ".join(f"{shown} as {k}" for shown, k in buckets.items())),) if buckets else ()) + tuple(
+            ((BUCKET_READ, ", ".join(f"{shown} as {low} to {high}" for shown, (low, high) in buckets.items())),)
+            if buckets else ()) + tuple(
             ("segment is a string; section 5.2.2 says a list of strings. Read as a one-item list", f"body[{i}]")
             for i, s in enumerate(body) if isinstance(s, dict) and isinstance(s.get("segment"), str)) + tuple(
             (f"segment has {len(s.path)} parts; section 4.3 allows four. Read as given", f"body[{i}]")
