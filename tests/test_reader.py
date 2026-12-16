@@ -276,8 +276,9 @@ def test_stress_set_one_bad_report_does_not_cost_the_file():
     assert "These reports carry no counts." in to_markdown(loaded)
 
 
-# What stands in for a rolled-up selector or domain in the section 8 name and subject is
-# unsettled in -01; "!", an empty field and "*" are all accepted until -02 decides.
+# What stands in for a rolled-up selector or domain in the section 8 name and subject: -01
+# carried a note proposing "!" or an empty field for the selector, and -02 dropped it. Every
+# form is still read; all but the header's own spelling get a warning.
 ROLLUP = FIX / "rollup"
 
 
@@ -288,14 +289,17 @@ def _section_8(loaded) -> list:
 
 DOMAIN_STANDIN = ["attachment name stands in for the whole rolled-up domain",
                   "subject stands in for the whole rolled-up domain"]
+SELECTOR_STANDIN = ['attachment name writes "!" or nothing in place of the selector',
+                    'subject writes "!" or nothing in place of the selector']
 
 
 @pytest.mark.parametrize("name", sorted(p.name for p in ROLLUP.glob("*.eml")))
-def test_rollup_standins_pass_section_8(name):
+def test_rollup_standins_are_read_with_a_warning(name):
     loaded = load([ROLLUP / name])
     assert len(loaded.reports) == 1 and not loaded.skipped
-    # The section 8 note covers the selector; a stand-in for the whole domain is read with a warning
-    assert [w.split(";")[0] for w, _ in _section_8(loaded)] == (DOMAIN_STANDIN if name.startswith("domain") else [])
+    # Only "*" for a rolled-up selector is the header's own spelling, which section 8 gives
+    want = DOMAIN_STANDIN if name.startswith("domain") else [] if name == "selector_star.eml" else SELECTOR_STANDIN
+    assert [w.split(";")[0] for w, _ in _section_8(loaded)] == want
 
 
 def _rewrite(src: Path, dst: Path, name: str, **header) -> Path:
@@ -310,14 +314,19 @@ def _rewrite(src: Path, dst: Path, name: str, **header) -> Path:
     return dst
 
 
-def test_selector_standins_pass_for_any_selector(tmp_path):
-    # The section 8 note ties "!" and the empty field to wildcard discovery, which a report
-    # does not show, so a report that names its selector may carry either.
+def test_selector_standins_from_01_warn_for_any_selector(tmp_path):
+    # The -01 note tied "!" and the empty field to wildcard discovery. -02 dropped the note, so
+    # the name no longer follows section 8: the report is read, and the warning names the form
+    # and gives the name section 8 asks for.
     src = ROLLUP / "selector_bang.eml"
     for name in ("20261001_example.com_!_ExampleMail", "20261001_example.com__ExampleMail"):
         loaded = load([_rewrite(src, tmp_path / "named.eml", name, dkim_selector="s1")])
         assert len(loaded.reports) == 1 and not loaded.skipped
-        assert _section_8(loaded) == [], name
+        found = _section_8(loaded)
+        assert [w.split(";")[0] for w, _ in found] == SELECTOR_STANDIN, name
+        assert found[0][0].endswith("a note in -01 proposed that and -02 dropped it, so section 8 gives the selector itself")
+        assert found[0][1] == f"{name}.json; section 8 gives 20261001_example.com_s1_ExampleMail.json"
+        assert found[1][1] == f"APRF: {name}; section 8 gives APRF: 20261001_example.com_s1_ExampleMail"
 
 
 def test_standins_do_not_cover_other_mismatches(tmp_path):
@@ -341,4 +350,4 @@ def test_rollup_spellings_dedupe_on_header_fields():
     assert sorted((r.dkim_domain, r.dkim_selector, r.segments[0].classification["inbox"])
                   for r in loaded.reports) == [("*.example.com", "s1", 2200), ("example.com", "*", 1200)]
     dups = [w for w, _, _ in loaded.warnings if w.startswith("the same day came twice")]
-    assert len(dups) == 4 and {w.split(";")[0] for w, _ in _section_8(loaded)} == set(DOMAIN_STANDIN)
+    assert len(dups) == 4 and {w.split(";")[0] for w, _ in _section_8(loaded)} == set(DOMAIN_STANDIN + SELECTOR_STANDIN)
