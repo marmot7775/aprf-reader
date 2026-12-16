@@ -251,6 +251,27 @@ tr:last-child td { border-bottom: 0; }
 
 .skipped ul { margin: 8px 0 0; padding-left: 20px; font-size: var(--font-sm); color: var(--text-2); overflow-wrap: anywhere; }
 
+/* Setup check */
+.setup { display: grid; gap: 12px; }
+.setup h3 { font-size: var(--font-md); margin: 0; }
+.setup p { margin: 0; color: var(--text-2); }
+.setup-form { display: grid; gap: 12px; align-items: end; }
+@media (min-width: 640px) { .setup-form { grid-template-columns: 2fr 1fr auto; } }
+.setup .field { display: grid; gap: 4px; min-width: 0; }
+.setup label { font-size: var(--font-sm); font-weight: 600; }
+.setup .optional { font-weight: 400; color: var(--text-2); }
+.setup input { width: 100%; min-height: 44px; font-family: var(--font-mono); font-size: var(--font-sm); border: 1px solid var(--border-strong); border-radius: var(--radius); padding: 8px 12px; background: var(--code-bg); color: var(--text); }
+.setup-out { display: grid; gap: 10px; }
+.setup-out:empty { display: none; }
+.setup-out .headline { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: start; color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+.setup-out ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; font-size: var(--font-sm); color: var(--text-2); overflow-wrap: anywhere; }
+.setup-out li.look, .setup-out li.bad { border-left: 3px solid var(--caveat-border); padding-left: 10px; color: var(--text); }
+.setup-out li.ok { border-left: 3px solid var(--pass-border); padding-left: 10px; color: var(--text); }
+.setup-out dl { margin: 0; display: grid; gap: 6px; font-size: var(--font-sm); }
+.setup-out dt { color: var(--text-2); overflow-wrap: anywhere; }
+.setup-out dd { margin: 0; font-family: var(--font-mono); background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; overflow-wrap: anywhere; }
+.setup-more { font-size: var(--font-sm); }
+
 /* Guide */
 .guide h2 { font-size: var(--font-xl); margin: 8px 0 0; }
 .steps { margin: 0; padding-left: 22px; display: grid; gap: 8px; }
@@ -332,7 +353,17 @@ tr:last-child td { border-bottom: 0; }
       <li>Send as usual. Comcast emails one report a day for each signing domain and DKIM selector that sent to its users, from <code>aprf-noreply@alerts.xfinity.com</code>, with subjects starting <code>APRF:</code>.</li>
       <li>Filter those emails into one folder. Drop the attachments here, the saved emails, or the whole folder exported as an mbox file.</li>
     </ol>
-    <p>Not sure your record is right? <a href="https://dns-audit.com/">dns-audit.com</a> checks it along with SPF, DKIM and DMARC.</p>
+    <div class="card setup" id="setup">
+      <h3 id="setup-title">Check your record</h3>
+      <p>Type the domain your mail is signed with. The page looks up its APRF record in public DNS and checks it against the draft.</p>
+      <div class="setup-form" role="group" aria-labelledby="setup-title">
+        <div class="field"><label for="setup-domain">Signing domain</label><input id="setup-domain" type="text" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="example.com"></div>
+        <div class="field"><label for="setup-selector">DKIM selector <span class="optional">(optional)</span></label><input id="setup-selector" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="selector1"></div>
+        <button class="btn primary" type="button" id="setup-go">Check the record</button>
+      </div>
+      <div id="setup-out" class="setup-out" role="status" aria-live="polite"></div>
+      <p class="setup-more">For SPF, DKIM and DMARC as well, <a href="https://dns-audit.com/">dns-audit.com</a> audits the whole domain and finds the selectors itself.</p>
+    </div>
 
     <h2>Questions</h2>
     <div class="faq">
@@ -341,6 +372,7 @@ tr:last-child td { border-bottom: 0; }
       <details><summary>What does unwanted mean?</summary><p>Mail the provider put somewhere other than the inbox, usually the spam folder. Each provider decides what it counts. When a report's version number changes, the page says so, because the provider may have changed what a category means.</p></details>
       <details><summary>What is a change worth a look?</summary><p>A day when unwanted mail or negative reactions at least doubled, or when inbox mail fell by half, compared with the report before, and moved by at least two of the steps the counts come in, or by 200, whichever is smaller. Comcast's counts come in steps of 100, so for Comcast that is 200. Smaller moves are within the rounding, so they are left out. A slow climb never doubles overnight, so the last 7 days are also held against the 7 before: the page speaks up when the median day of unwanted mail or negative reactions is half again as high, or the median day of inbox mail a third lower, and moved by the same least amount. Each week needs four days that carry the count. A count that came as a range can stand for anything in it, so a change is called only when the whole range supports it. With one report, no inbox, unwanted or negative count on two reports in a row, or only ranges too wide to show a move or to rule one out, there is nothing to compare, and the page says so instead of calling it steady.</p></details>
       <details><summary>What do the warnings and skips mean?</summary><p>Every report is checked against the draft, and every message names the section. A report the page cannot trust is skipped: not valid JSON, missing header fields, or not exactly one UTC day as section 5.1 requires. A report that departs from the draft in a smaller way is read with a warning, such as an attachment name that does not follow section 8. If the same provider sends the same day twice, the later copy replaces the earlier one with a warning, as section 8.2 of the draft says. Copy for a draft review copies the list as text.</p></details>
+      <details><summary>What does Check your record look up?</summary><p>Three names in public DNS, and only when you press the button: <code>_aprf._domainkey</code> under your domain, any record published there for every selector, and the selector's own record if you gave one. If the record sends reports to an address on another domain, the page also looks for that domain's agreement, which section 9 of the draft asks a provider to check. The lookups go to Cloudflare's public DNS service and carry those names and nothing else. The page tells you what a provider would do with the record: use it, ignore it, or where the draft leaves the answer open.</p></details>
       <details><summary>What is a stream?</summary><p>One provider, one signing domain, and one DKIM selector. Reports arrive one per stream per day, so a domain that signs with two selectors gets two streams.</p></details>
       <details><summary>Can I run this on my own computer?</summary><p>Yes. The same reader is a free command line tool, and it gives the same results as this page.</p><pre class="cli">pipx install aprf-reader
 aprf-reader reports/ --html summary.html</pre><p>The source for both is on <a href="https://github.com/marmot7775/aprf-reader">GitHub</a>, and the tool is on <a href="https://pypi.org/project/aprf-reader/">PyPI</a>.</p></details>

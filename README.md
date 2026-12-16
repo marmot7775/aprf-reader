@@ -175,6 +175,12 @@ first appears, is noted as that and not as a change.
 - Write a Markdown summary and a single self-contained HTML page you can open
   or share. The command line tool sends nothing anywhere; with `--imap` it
   only talks to the mail server you name.
+- Check a domain's APRF record, on the web page only. Check your record looks
+  up the record a provider would find for a signing domain, and for one DKIM
+  selector when you give it: which record wins (section 4.2), whether a
+  provider must ignore it (4.1), an sdi part out of form (4.3), and whether a
+  destination on another domain has agreed to the reports (9). Where the draft
+  leaves the answer open, it says so. `web/src/setup.js` holds the rules.
 - Follow the draft as it changes. The report format lives in one module
   (`src/aprf_reader/report.py`), so a new draft revision is a small update.
 - Check each report against the draft and skip, with the reason, any it
@@ -297,8 +303,10 @@ line cannot drift apart. The page's own tests are in `web/test/*.test.js`: run
 them with `node --test "web/test/*.test.js"`, or with `pytest`, which runs them
 too. They cover the reader as the page uses it and, through a small stand-in
 for the browser, what the page shows after a read. `node web/build.js` inlines everything into one
-`web/dist/index.html` whose Content Security Policy allows one destination, the
-usage notes to dns-audit.com (one when the page opens, one after each read), and it also works saved to disk. A merge to main that passes the
+`web/dist/index.html` whose Content Security Policy allows two destinations: the
+usage notes to dns-audit.com (one when the page opens, one after each read), and
+the setup check's DNS lookups at cloudflare-dns.com, which run only from its
+button. It also works saved to disk. A merge to main that passes the
 tests deploys it to Cloudflare.
 
 ## Related
