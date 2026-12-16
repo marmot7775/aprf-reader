@@ -350,4 +350,4 @@ def test_rollup_spellings_dedupe_on_header_fields():
     assert sorted((r.dkim_domain, r.dkim_selector, r.segments[0].classification["inbox"])
                   for r in loaded.reports) == [("*.example.com", "s1", 2200), ("example.com", "*", 1200)]
     dups = [w for w, _, _ in loaded.warnings if w.startswith("the same day came twice")]
-    assert len(dups) == 4 and {w.split(";")[0] for w, _ in _section_8(loaded)} == set(DOMAIN_STANDIN)
+    assert len(dups) == 4 and {w.split(";")[0] for w, _ in _section_8(loaded)} == set(DOMAIN_STANDIN + SELECTOR_STANDIN)
