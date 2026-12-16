@@ -246,7 +246,7 @@ test('the page looks nothing up when it opens, or when a report is read', async 
   assert.ok(p.sent.every((s) => s.url === 'https://dns-audit.com/api/usage'));
 });
 
-test('the button looks up the typed domain and shows the answer; no usage note is sent for it', async () => {
+test('the button looks up the typed domain and shows the answer, and one note says how it ended', async () => {
   const p = page({ '_aprf._domainkey.example.org': [GOOD] });
   p.$('setup-domain').value = 'Example.org';
   p.$('setup-go').click();
@@ -258,7 +258,32 @@ test('the button looks up the typed domain and shows the answer; no usage note i
   assert.match(out(p), /In orderexample\.org asks for APRF reports for the whole domain, and the record is in order\./);
   assert.match(out(p), /Published at _aprf\._domainkey\.example\.org/);
   assert.ok(out(p).includes(GOOD));
-  assert.equal(p.sent.length, 1, 'only the visit note');
+  // The visit note, then the check's note, which holds no name. A direct visit has no ref.
+  assert.equal(p.sent.length, 2);
+  assert.equal(p.sent[1].url, 'https://dns-audit.com/api/usage');
+  assert.deepEqual(p.sent[1].body, { tool: 'aprf-reader', check: true, status: 'published' });
+  assert.doesNotMatch(JSON.stringify(p.sent[1].body), /example|aprf\._domainkey|mailto/);
+});
+
+test('the note for a check is one of five words, and nothing is sent for text that was never looked up', async () => {
+  const ended = async (zone, domain, selector) => {
+    const p = page(zone);
+    p.$('setup-domain').value = domain;
+    p.$('setup-selector').value = selector || '';
+    p.$('setup-go').click();
+    await tick();
+    return p.sent.slice(1).map((s) => s.body.status);
+  };
+  const at = '_aprf._domainkey.example.org';
+  assert.deepEqual(await ended({}, 'example.org'), ['none']);
+  assert.deepEqual(await ended({ [at]: [GOOD] }, 'example.org'), ['published']);
+  assert.deepEqual(await ended({ [at]: [GOOD + '; sdi=x'] }, 'example.org'), ['look']);
+  assert.deepEqual(await ended({ [at]: ['v=APRF1; rua=mailto:a@example.org'] }, 'example.org'), ['ignored']);
+  assert.deepEqual(await ended({}, 'not a domain'), []);
+  assert.deepEqual(await ended({}, 'example.org', 'sel 1'), []);
+  // A lookup that did not finish
+  const r = await S.check('example.org', '', () => Promise.reject(new Error('offline')), { label: LABEL });
+  assert.equal(S.describe(r).code, 'unavailable');
 });
 
 test('Enter in either box runs the check, with the selector', async () => {

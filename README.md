@@ -306,7 +306,8 @@ them with `node --test "web/test/*.test.js"`, or with `pytest`, which runs them
 too. They cover the reader as the page uses it and, through a small stand-in
 for the browser, what the page shows after a read. `node web/build.js` inlines everything into one
 `web/dist/index.html` whose Content Security Policy allows two destinations: the
-usage notes to dns-audit.com (one when the page opens, one after each read), and
+usage notes to dns-audit.com (one when the page opens, one after each read, one
+after each record check, which says how the check ended and never the domain), and
 the setup check's DNS lookups at cloudflare-dns.com, which run only from its
 button. It also works saved to disk. A merge to main that passes the
 tests deploys it to Cloudflare.
