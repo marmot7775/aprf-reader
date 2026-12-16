@@ -203,6 +203,7 @@ the draft. On the web page, Copy for a draft review copies them as text.
 | Body not a list of segments; a segment not an object | 5.2.2 |
 | A placement or engagement count that is not a whole number or a bucket string such as `0-1000` | 6, 7 |
 | A saved email with no report attached | 8 |
+| An email whose parts nest more than 20 deep (a report email needs two or three) | 8 |
 
 **Warnings**, where the report is still read:
 

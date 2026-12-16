@@ -44,7 +44,9 @@ _LINE_BREAKS = re.compile(r"\r\n|[\r\n\u2028\u2029]")
 
 
 def _md(text: str) -> str:
-    return _LINE_BREAKS.sub(" ", text.replace("\\", "\\\\").replace("|", "\\|"))
+    """Provider text in a Markdown line. Control characters are written as \\xNN as in the
+    terminal view, since piped Markdown often ends up in a terminal (less -R, cat)."""
+    return clean(_LINE_BREAKS.sub(" ", text.replace("\\", "\\\\").replace("|", "\\|")))
 
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")

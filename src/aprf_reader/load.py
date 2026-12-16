@@ -23,6 +23,11 @@ SUFFIXES = (".json", ".json.gz", ".eml", ".mbox", ".zip")
 MAX_ZIP_ENTRIES = 20_000
 # A daily report is a few KB; this stops a stray huge file or gzip bomb
 MAX_BYTES = 10 * 1024 * 1024
+# A report email nests two or three parts deep. An email nested deeper than this is refused
+# rather than walked, as the page refuses it (aprf.js MAX_MIME_DEPTH), and the same reason is
+# given when Python's own email parser runs out of stack on one nested deeper still
+MAX_MIME_DEPTH = 20
+TOO_DEEP_MAIL = f"parts nested more than {MAX_MIME_DEPTH} deep; a report email needs two or three"
 
 
 @dataclass
@@ -60,6 +65,13 @@ def _files(paths: Iterable[Path]) -> list[Path]:
     return sorted(found, key=lambda f: name_order(str(f)))
 
 
+def _read(path: Path) -> bytes:
+    """A file's bytes, no more than one past the limit, so a huge file or a device named like a
+    report is refused as too large without being read whole."""
+    with path.open("rb") as f:
+        return f.read(MAX_BYTES + 1)
+
+
 def _is_mbox(path: Path) -> bool:
     # Apple Mail exports a folder "Name.mbox" holding a file named just "mbox"
     return path.name.lower() == "mbox" or path.name.lower().endswith(".mbox")
@@ -77,14 +89,25 @@ def _gunzip(data: bytes) -> bytes:
     return out
 
 
-def _leaves(m: Message, owner: Message) -> Iterator[tuple[Message, Message]]:
+def _email(data: bytes) -> Message:
+    """One raw email, parsed. The parser recurses once per nested part, so a message built to
+    nest thousands deep would end the whole run with a RecursionError; it is refused instead."""
+    try:
+        return BytesParser(policy=policy.default).parsebytes(data)
+    except RecursionError:
+        raise ReportError(TOO_DEEP_MAIL) from None
+
+
+def _leaves(m: Message, owner: Message, depth: int = 0) -> Iterator[tuple[Message, Message]]:
     """Each non-multipart part with the email it belongs to; an attached email owns its own parts."""
+    if depth > MAX_MIME_DEPTH:
+        raise ReportError(TOO_DEEP_MAIL)
     if m.get_content_type() == "message/rfc822":
         for inner in m.get_payload():
-            yield from _leaves(inner, inner)
+            yield from _leaves(inner, inner, depth + 1)
     elif m.is_multipart():
         for p in m.get_payload():
-            yield from _leaves(p, owner)
+            yield from _leaves(p, owner, depth + 1)
     else:
         yield m, owner
 
@@ -113,7 +136,7 @@ def _payloads(label: str, data: bytes) -> Iterator[tuple[str, bytes, Mail | None
     if len(data) > MAX_BYTES:
         raise ReportError("larger than 10 MB")
     if label.lower().endswith(".eml"):
-        found = list(_attachments(BytesParser(policy=policy.default).parsebytes(data), label))
+        found = list(_attachments(_email(data), label))
         if not found:
             raise ReportError("no report attachment, which section 8 calls for")
         yield from found
@@ -161,17 +184,28 @@ def _zip(path: Path, out: Loaded) -> Iterator[tuple[str, bytes]]:
                 yield label, data
 
 
+def _mbox_message(f) -> Message | ReportError:
+    """mailbox calls this while it iterates, so a refusal is returned, not raised: raised, it
+    would end the walk through the whole mailbox at that message."""
+    try:
+        return _email(f.read())
+    except ReportError as e:
+        return e
+
+
 NO_MESSAGES = "no messages found; a mailbox export starts each message with a From line"
 
 
 def _mbox(path: Path, out: Loaded) -> Iterator[tuple[str, bytes, Mail | None]]:
     """Yield reports from a mailbox export; one skip line for all mail with none attached."""
-    box = mailbox.mbox(path, factory=lambda f: BytesParser(policy=policy.default).parse(f), create=False)
+    box = mailbox.mbox(path, factory=_mbox_message, create=False)
     without = count = 0
     try:
         for count, msg in enumerate(box, 1):
             label = f"{path} message {count}"
             try:
+                if isinstance(msg, ReportError):
+                    raise msg
                 found = list(_attachments(msg, label))
             # OSError covers gzip.BadGzipFile; one bad message must not end the mailbox
             except (OSError, EOFError, zlib.error, ReportError) as e:
@@ -185,7 +219,7 @@ def _mbox(path: Path, out: Loaded) -> Iterator[tuple[str, bytes, Mail | None]]:
         # No line starts "From ": often one saved email named .mbox, which is read as that email
         found = []
         if path.stat().st_size <= MAX_BYTES:
-            found = list(_attachments(BytesParser(policy=policy.default).parsebytes(path.read_bytes()), str(path)))
+            found = list(_attachments(_email(path.read_bytes()), str(path)))
         if not found:
             out.skipped.append((str(path), NO_MESSAGES))
         yield from found
@@ -298,7 +332,7 @@ def _message(label: str, data: bytes | None) -> list[tuple[str, bytes, Mail]]:
     None is a message too large to have been downloaded."""
     if data is None or len(data) > MAX_BYTES:
         raise ReportError("larger than 10 MB")
-    return list(_attachments(BytesParser(policy=policy.default).parsebytes(data), label))
+    return list(_attachments(_email(data), label))
 
 
 def load(paths: Iterable[Path], pasted: bytes | None = None,
@@ -362,7 +396,7 @@ def load(paths: Iterable[Path], pasted: bytes | None = None,
                         out.skipped.append((label, str(e)))
                 continue
             # An mbox can be large, so it is read one message at a time
-            payloads = _mbox(path, out) if _is_mbox(path) else list(_payloads(str(path), path.read_bytes()))
+            payloads = _mbox(path, out) if _is_mbox(path) else list(_payloads(str(path), _read(path)))
             for where, data, mail in payloads:
                 add(where, data, mail)
         except (OSError, EOFError, zlib.error, ReportError) as e:
