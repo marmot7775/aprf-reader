@@ -192,6 +192,7 @@
   const list = (xs) => (xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1]);
   // The word on the chip beside the headline; no color carries the state alone
   const WORD = { ok: 'In order', look: 'Look', bad: 'Ignored' };
+  const CODE = { ok: 'published', look: 'look', bad: 'ignored' };
   // What the page says before any lookup
   const UI = {
     noDomain: 'Type the domain your mail is signed with, such as example.com.',
@@ -201,7 +202,9 @@
   };
   const WHERE = { selector: 'for this selector', wildcard: 'for every selector', bare: 'for the whole domain' };
 
-  // Every word the page shows for a check: { state, word, headline, lines, records }.
+  // Every word the page shows for a check: { state, code, word, headline, lines, records }.
+  // code is how the check ended, for the usage note: published, look, ignored, none, or
+  // unavailable when a lookup did not finish. It never holds a name.
   // state and each line's state are ok, look, bad or none. records lists what
   // was found as [{ name, record }] for the page to show as published.
   function describe(r) {
@@ -209,13 +212,13 @@
     const say = (state, text) => lines.push({ state, text });
     const looked = 'Looked up ' + list(r.names) + '.';
     if (r.failed) {
-      return { state: 'none', word: 'No answer', headline: 'The lookup of ' + r.failed + ' did not finish, so there is no answer.', lines: [{ state: 'none', text: 'A lookup that fails says nothing about the record. Try again in a moment.' }], records: [] };
+      return { state: 'none', code: 'unavailable', word: 'No answer', headline: 'The lookup of ' + r.failed + ' did not finish, so there is no answer.', lines: [{ state: 'none', text: 'A lookup that fails says nothing about the record. Try again in a moment.' }], records: [] };
     }
     if (!r.records.length) {
       say('none', looked);
       say('none', 'To ask for reports, publish a TXT record named _aprf._domainkey.' + r.domain + ' with the value v=APRFv1; rua=mailto:reports@' + r.domain + ', using an address you read.');
       if (!r.selector) say('none', 'A record published for one selector only does not show here. Add the DKIM selector to look for it.');
-      return { state: 'none', word: 'No record', headline: 'No APRF record found for ' + r.domain + '.', lines, records: [] };
+      return { state: 'none', code: 'none', word: 'No record', headline: 'No APRF record found for ' + r.domain + '.', lines, records: [] };
     }
     const top = r.applies;
     const others = r.records.filter((x) => x !== top);
@@ -271,7 +274,7 @@
       ? r.domain + ' has an APRF record ' + WHERE[top.kind] + ', but a provider must ignore it.'
       : state === 'look' ? r.domain + ' asks for APRF reports ' + WHERE[top.kind] + ', with something to look at.'
         : r.domain + ' asks for APRF reports ' + WHERE[top.kind] + ', and the record is in order.';
-    return { state, word: WORD[state], headline, lines, records: r.records.map((x) => ({ name: x.name, record: x.record })) };
+    return { state, code: CODE[state], word: WORD[state], headline, lines, records: r.records.map((x) => ({ name: x.name, record: x.record })) };
   }
 
   const APRFSetup = { DRAFT, DOH, UI, parseInput, txtJoin, lookup, tags, candidate, parseRecord, check, describe };

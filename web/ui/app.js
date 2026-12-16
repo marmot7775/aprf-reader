@@ -554,7 +554,11 @@
     let said;
     try { said = Setup.describe(await Setup.check(typed.domain, typed.selector, (url, init) => fetch(url, init))); }
     catch (e) { said = Setup.describe({ failed: '_aprf._domainkey.' + typed.domain }); }
-    if (mine === setupRun) setupSay(said);
+    if (mine !== setupRun) return;
+    setupSay(said);
+    // One note per check that reached an answer: how it ended, as one word. Never the
+    // domain, the selector or the record.
+    send({ tool: 'aprf-reader', check: true, status: said.code, ref: referrerHost() });
   }
   if ($('setup-go')) {
     $('setup-go').addEventListener('click', setupCheck);

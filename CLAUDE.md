@@ -15,8 +15,11 @@ kinds of network call, and the CSP's connect-src names both hosts and
 no other.
 
 The first is the usage notes to dns-audit.com (one visit note when the
-page opens, one note after each read). They never carry report
-content, domains, or addresses.
+page opens, one note after each read, one after each setup check).
+They never carry report content, domains, or addresses. The note for
+a setup check holds the tool, check: true, how the check ended as one
+word (published, look, ignored, none, unavailable), and the linking
+host. It never holds the domain, the selector or the record.
 
 The second is the setup check (Neil, 2026-12-16). It runs only when
 the visitor presses Check the record: never on page load, on a drop,
@@ -25,5 +28,5 @@ browser to https://cloudflare-dns.com/dns-query with a name and
 type=TXT. The names are the typed signing domain's APRF record names
 (section 4 of the draft) and, for a destination on another domain,
 the name where that domain agrees (section 9). Nothing from a report
-goes into a lookup, and no usage note is sent for a check. Where the
+goes into a lookup. Where the
 draft is silent the page says so instead of picking an answer.
