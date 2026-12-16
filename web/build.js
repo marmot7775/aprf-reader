@@ -4,7 +4,8 @@
 // lets the page connect only to dns-audit.com, for the usage notes (one per visit, one per use),
 // and to cloudflare-dns.com, for the setup check's lookups (only from its button),
 // and script-src allows only the hashes of the two inline scripts: the theme
-// script in the head and the page script. The rest of dist is what the static
+// script in the head and the page script. Fonts come in as data: URIs, so
+// font-src allows data: and nothing else. The rest of dist is what the static
 // host serves beside it.
 'use strict';
 const fs = require('fs');
@@ -25,7 +26,7 @@ const SAMPLE = path.join(REPO, 'tests/fixtures/sample_six_weeks.json');
 const THEME_SCRIPT = "try{var t=localStorage.getItem('theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t)}catch(e){}";
 // script-src names the sha256 of each inline script, so no other script runs.
 const sha = (s) => "'sha256-" + crypto.createHash('sha256').update(s, 'utf8').digest('base64') + "'";
-const cspFor = (...scripts) => "default-src 'none'; script-src " + scripts.map(sha).join(' ') + "; style-src 'unsafe-inline'; img-src data:; connect-src " + USAGE_ORIGIN + ' ' + DNS_ORIGIN + "; form-action 'none'; base-uri 'none'";
+const cspFor = (...scripts) => "default-src 'none'; script-src " + scripts.map(sha).join(' ') + "; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src " + USAGE_ORIGIN + ' ' + DNS_ORIGIN + "; form-action 'none'; base-uri 'none'";
 // Links the page may carry. A link sends nothing until someone follows it.
 const LINKS = /https?:\/\/(?!(?:headers\.|aprf\.)?dns-audit\.com|www\.linkedin\.com\/in\/neilanuskiewicz|github\.com\/marmot7775|pypi\.org\/project\/aprf-reader|www\.w3\.org\/2000\/svg)/;
 
@@ -117,10 +118,18 @@ function head(page, csp) {
 const headers = (csp) => '/*\n  Content-Security-Policy: ' + csp + "; frame-ancestors 'none'\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Permissions-Policy: camera=(), microphone=(), geolocation=()\n  Strict-Transport-Security: max-age=31536000\n";
 const ROBOTS = 'User-agent: *\nAllow: /\n\nSitemap: ' + SITE + 'sitemap.xml\n';
 const sitemap = (day) => '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>' + SITE + '</loc><lastmod>' + day + '</lastmod></url>\n</urlset>\n';
+// dns-audit.com's type, DM Sans and JetBrains Mono, as on the Header Decoder:
+// embedded in place of the FONTS marker in ui/page.html, so no font is
+// fetched. Both are variable fonts, so one file covers every weight used.
+// Licenses: ui/fonts/DMSans-OFL.txt and ui/fonts/JetBrainsMono-OFL.txt.
+const FONTS = [['DM Sans', 'dm-sans-normal-latin.woff2'], ['JetBrains Mono', 'jetbrains-mono-latin.woff2']];
+const fontFaces = () => FONTS.map(([family, file]) => "@font-face { font-family: '" + family + "'; font-style: normal; font-weight: 400 700; font-display: swap; src: url(data:font/woff2;base64," + fs.readFileSync(path.join(ROOT, 'ui/fonts', file)).toString('base64') + ") format('woff2'); }").join('\n');
 
 function build() {
-  const page = read('ui/page.html');
-  if (LINKS.test(page)) throw new Error('ui/page.html links to a host outside the allowed list');
+  const raw = read('ui/page.html');
+  if (LINKS.test(raw)) throw new Error('ui/page.html links to a host outside the allowed list');
+  if (!raw.includes('/* FONTS */')) throw new Error('ui/page.html has no FONTS marker');
+  const page = raw.replace('/* FONTS */', fontFaces);
   const sample = JSON.stringify(JSON.parse(fs.readFileSync(SAMPLE, 'utf8')));
   const js = read('src/aprf.js') + '\n' + read('src/setup.js') + '\n' +
     'window.APRF_VERSION = ' + JSON.stringify(version()) + ';\n' +
