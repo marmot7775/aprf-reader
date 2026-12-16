@@ -199,27 +199,30 @@ def _differs(kept: Report, dropped: Report) -> str:
     return ", with different counts" if kept.segments != dropped.segments else ", same counts"
 
 
-# The note that ends section 8 of -01: "I'd like to suggest that if the discovery was based on a
-# wildcard record that the <DKIM Selector> above be an "!", or we just omit it completely (and
-# have two underscores in a row)." A report does not say how its destination was discovered,
-# so both forms are accepted for any selector. Revisit at -02.
+# A note that ended section 8 of -01 proposed "!" or an empty field in place of the selector
+# when the destination was found through a wildcard record. -02 dropped the note, so a name
+# written that way no longer follows section 8. It is still read, with a warning that says
+# where the form came from, since a provider that followed -01 may still send it.
 SELECTOR_STANDINS = ("!", "")
-# -01 proposes nothing for a rolled-up domain (header "*.example.org"). The same stand-ins and
-# "*" in place of the whole domain are still read, now with a warning: the name then no longer
-# says which domain the report is for.
+SELECTOR_STANDIN = ("writes \"!\" or nothing in place of the selector; a note in -01 proposed that "
+                    "and -02 dropped it, so section 8 gives the selector itself")
+# The draft proposes nothing for a rolled-up domain (header "*.example.org"). The same
+# stand-ins and "*" in place of the whole domain are read with a warning: the name then no
+# longer says which domain the report is for.
 DOMAIN_STANDINS = ("!", "", "*")
-DOMAIN_STANDIN = ("stands in for the whole rolled-up domain; the note in section 8 suggests \"!\" or an "
-                  "empty field for the selector only")
+DOMAIN_STANDIN = ("stands in for the whole rolled-up domain; section 8 does not say how to name a "
+                  "report for one")
 
 
-def _names(r: Report) -> tuple[list[str], list[str]]:
-    """Section 8 bases for a report, the header's own spelling first: the ending date, then
-    domain, selector and source with spaces removed. Then the bases that stand in for the
-    whole of a rolled-up domain."""
+def _names(r: Report) -> tuple[str, list[str], list[str]]:
+    """Section 8 bases for a report. First the one the section gives: the ending date, then
+    domain, selector and source with spaces removed. Then the bases with a -01 stand-in for
+    the selector, and the bases that stand in for the whole of a rolled-up domain."""
     sels = list(dict.fromkeys((r.dkim_selector, *SELECTOR_STANDINS)))
     src = r.source.replace(" ", "")
     bases = lambda doms: [f"{r.day:%Y%m%d}_{d}_{s}_{src}" for d in doms for s in sels]
-    return bases([r.dkim_domain]), bases(DOMAIN_STANDINS) if r.dkim_domain.startswith("*.") else []
+    own, *standins = bases([r.dkim_domain])
+    return own, standins, bases(DOMAIN_STANDINS) if r.dkim_domain.startswith("*.") else []
 
 
 # Characters a file name cannot hold on common systems; "Comcast/Xfinity" and a "*" roll-up
@@ -253,11 +256,13 @@ def _mail_warnings(mail: Mail, items: list) -> list[tuple[str, str]]:
     if len(items) > 1:
         out.append(("one attachment holds several reports; the section 8 name and subject fit one", f"{len(items)} reports"))
     elif isinstance(items[0], Report):
-        bases, rolled = _names(items[0])
-        base, ext = bases[0], (".json.gz" if mail.gz else ".json")
+        base, standins, rolled = _names(items[0])
+        bases, ext = [base, *standins], (".json.gz" if mail.gz else ".json")
         file = base + ext
-        if any(mail.name.lower() == (b + ext).lower() for b in bases):
+        if mail.name.lower() == file.lower():
             pass
+        elif any(mail.name.lower() == (b + ext).lower() for b in standins):
+            out.append((f"attachment name {SELECTOR_STANDIN}", f"{mail.name}; section 8 gives {file}"))
         elif any(mail.name.lower() == (b + ext).lower() for b in rolled):
             out.append((f"attachment name {DOMAIN_STANDIN}", f"{mail.name}; section 8 gives {file}"))
         elif any(_loose(b + ext, mail.name) for b in bases + rolled):
@@ -265,8 +270,10 @@ def _mail_warnings(mail: Mail, items: list) -> list[tuple[str, str]]:
         else:
             out.append(("attachment name does not follow section 8: <yyyymmdd>_<DKIM domain>_<DKIM selector>_<source>.json",
                         f"{mail.name or '(none)'}; expected {file}"))
-        if any(mail.subject.lower() == f"APRF: {b}".lower() for b in bases):
+        if mail.subject.lower() == f"APRF: {base}".lower():
             pass
+        elif any(mail.subject.lower() == f"APRF: {b}".lower() for b in standins):
+            out.append((f"subject {SELECTOR_STANDIN}", f"{mail.subject}; section 8 gives APRF: {base}"))
         elif any(mail.subject.lower() == f"APRF: {b}".lower() for b in rolled):
             out.append((f"subject {DOMAIN_STANDIN}", f"{mail.subject}; section 8 gives APRF: {base}"))
         elif any(_loose(f"APRF: {b}", mail.subject) for b in bases + rolled):

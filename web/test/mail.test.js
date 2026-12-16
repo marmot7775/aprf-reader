@@ -34,13 +34,16 @@ test('text that only looks like an encoded word is left as it is', async () => {
   assert.equal(w.detail, 'APRF: =?utf-8?x?abc?=; expected APRF: 20261001_example.com_s1_P');
 });
 
-// The note that ends section 8 ties "!" and the empty selector field to wildcard discovery,
-// which a report does not show, and says nothing about the domain field.
-test('the proposed selector stand-ins pass for any selector; a stand-in for the domain warns', async () => {
+// A note in -01 proposed "!" or an empty selector field for wildcard discovery, and -02
+// dropped it. The draft says nothing about a stand-in for the domain field.
+test('the -01 selector stand-ins and a stand-in for the domain are read with a warning', async () => {
   const check = async (header, base) => (await section8(eml(rep(0, undefined, Object.assign({ source: 'Prov' }, header)), 'APRF: ' + base, base + '.json'))).map((w) => w.warning.split(/[:;]/)[0]);
-  assert.deepEqual(await check({ dkim_selector: 's1' }, '20261001_example.com_!_Prov'), []);
-  assert.deepEqual(await check({ dkim_selector: 's1' }, '20261001_example.com__Prov'), []);
-  assert.deepEqual(await check({ dkim_selector: '*' }, '20261001_example.com_!_Prov'), []);
+  const standin = ['attachment name writes "!" or nothing in place of the selector', 'subject writes "!" or nothing in place of the selector'];
+  assert.deepEqual(await check({ dkim_selector: 's1' }, '20261001_example.com_!_Prov'), standin);
+  assert.deepEqual(await check({ dkim_selector: 's1' }, '20261001_example.com__Prov'), standin);
+  assert.deepEqual(await check({ dkim_selector: '*' }, '20261001_example.com_!_Prov'), standin);
+  // The header's own spelling is what section 8 gives
+  assert.deepEqual(await check({ dkim_selector: 's1' }, '20261001_example.com_s1_Prov'), []);
   assert.deepEqual(await check({ dkim_selector: 's1' }, '20261001_example.com_s2_Prov'), ['attachment name does not follow section 8', 'subject does not follow section 8']);
   const rolled = ['attachment name stands in for the whole rolled-up domain', 'subject stands in for the whole rolled-up domain'];
   assert.deepEqual(await check({ dkim_domain: '*.example.org' }, '20261001_!_s1_Prov'), rolled);

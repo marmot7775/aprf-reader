@@ -210,6 +210,7 @@ the draft. On the web page, Copy for a draft review copies them as text.
 | `contact_info` or `extra_info` not text or a number (ignored) | 5.2.1 |
 | A placement key other than the four section 6 names, or an engagement key other than positive, neutral and negative | 6, 5.2.2 |
 | A name or subject that writes `/` or `*` some other way, as a file name must | 8 is silent |
+| A name or subject with `!` or nothing in place of the selector, as a note in -01 proposed and -02 dropped | 8 |
 | A name or subject that stands in for the whole of a rolled-up domain | 8 is silent |
 | A segment with more than four parts | 4.3 |
 | A count given as a bucket string such as `0-1000` (read as that range, 0 to 1,000) | 6 |
@@ -236,18 +237,18 @@ correct file name for them cannot follow section 8 exactly. A file that
 repeats a report already read, such as the same report as `.json` and as
 `.eml`, is counted once and summed up in one line.
 
-Section 8 of -01 ends with a note: "I'd like to suggest that if the discovery
+Section 8 of -01 ended with a note: "I'd like to suggest that if the discovery
 was based on a wildcard record that the <DKIM Selector> above be an "!", or we
-just omit it completely (and have two underscores in a row)." The condition is
-how the destination was discovered, which a report does not show, so the
-reader accepts `!` and an empty selector field in the name and subject of any
-report, whatever selector its header gives, without a warning. The note speaks
-of the selector only. For a rolled-up domain (header `*.example.org`) the
-draft proposes nothing: a name that writes `!`, nothing or `*` in place of
-the whole domain is still read, with a warning that says so, since the name
-then no longer says which domain the report is for. Reports still match each
-other by their header fields, never by the name, so two spellings of the same
-report are treated as the same day. This gets revisited when -02 lands.
+just omit it completely (and have two underscores in a row)." -02 dropped the
+note, so a name or subject with `!` or an empty selector field no longer
+follows section 8. The reader still reads such a report, whatever selector its
+header gives, with a warning that names the form and gives the name section 8
+asks for: a provider that followed -01 may still send it. For a rolled-up
+domain (header `*.example.org`) the draft proposes nothing: a name that writes
+`!`, nothing or `*` in place of the whole domain is read, with a warning that
+says so, since the name then no longer says which domain the report is for.
+Reports still match each other by their header fields, never by the name, so
+two spellings of the same report are treated as the same day.
 
 ## How it decides
 
