@@ -2,6 +2,7 @@
 // build.js: inline src and ui into one self-contained page, as the Email
 // Header Decoder does. dist/index.html opens from disk. Its Content-Security-Policy
 // lets the page connect only to dns-audit.com, for the usage notes (one per visit, one per use),
+// and to cloudflare-dns.com, for the setup check's lookups (only from its button),
 // and script-src allows only the hashes of the two inline scripts: the theme
 // script in the head and the page script. The rest of dist is what the static
 // host serves beside it.
@@ -15,6 +16,8 @@ const REPO = path.join(ROOT, '..');
 const SITE = 'https://aprf.dns-audit.com/';
 // Where the page sends its usage notes (POST /api/usage on the dns-audit.com server)
 const USAGE_ORIGIN = 'https://dns-audit.com';
+// Where the setup check asks for DNS records (src/setup.js), from its button only
+const DNS_ORIGIN = 'https://cloudflare-dns.com';
 // Synthetic, never a real report
 const SAMPLE = path.join(REPO, 'tests/fixtures/sample_six_weeks.json');
 // Runs in the head so a saved theme applies before first paint, as
@@ -22,7 +25,7 @@ const SAMPLE = path.join(REPO, 'tests/fixtures/sample_six_weeks.json');
 const THEME_SCRIPT = "try{var t=localStorage.getItem('theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t)}catch(e){}";
 // script-src names the sha256 of each inline script, so no other script runs.
 const sha = (s) => "'sha256-" + crypto.createHash('sha256').update(s, 'utf8').digest('base64') + "'";
-const cspFor = (...scripts) => "default-src 'none'; script-src " + scripts.map(sha).join(' ') + "; style-src 'unsafe-inline'; img-src data:; connect-src " + USAGE_ORIGIN + "; form-action 'none'; base-uri 'none'";
+const cspFor = (...scripts) => "default-src 'none'; script-src " + scripts.map(sha).join(' ') + "; style-src 'unsafe-inline'; img-src data:; connect-src " + USAGE_ORIGIN + ' ' + DNS_ORIGIN + "; form-action 'none'; base-uri 'none'";
 // Links the page may carry. A link sends nothing until someone follows it.
 const LINKS = /https?:\/\/(?!(?:headers\.|aprf\.)?dns-audit\.com|www\.linkedin\.com\/in\/neilanuskiewicz|github\.com\/marmot7775|pypi\.org\/project\/aprf-reader|www\.w3\.org\/2000\/svg)/;
 
@@ -119,7 +122,7 @@ function build() {
   const page = read('ui/page.html');
   if (LINKS.test(page)) throw new Error('ui/page.html links to a host outside the allowed list');
   const sample = JSON.stringify(JSON.parse(fs.readFileSync(SAMPLE, 'utf8')));
-  const js = read('src/aprf.js') + '\n' +
+  const js = read('src/aprf.js') + '\n' + read('src/setup.js') + '\n' +
     'window.APRF_VERSION = ' + JSON.stringify(version()) + ';\n' +
     'window.APRF_SAMPLE = ' + JSON.stringify(sample).replace(/</g, '\\u003c') + ';\n' +
     read('ui/app.js');
