@@ -113,6 +113,9 @@ a { color: var(--primary); text-underline-offset: 3px; text-decoration-color: va
 }
 @media (max-width: 320px) {
   .container { padding: 0 0.75rem; }
+  /* The header and footer keep the safe-area rule above, which is more specific
+     than .container; narrow them here too or the header runs 2px past 320px. */
+  .site-header .header-inner, .site-footer .container { padding-left: max(0.75rem, env(safe-area-inset-left, 0px)); padding-right: max(0.75rem, env(safe-area-inset-right, 0px)); }
 }
 @media (max-height: 500px) and (orientation: landscape) {
   .site-header .header-inner { height: 48px; }
