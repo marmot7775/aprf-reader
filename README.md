@@ -13,7 +13,7 @@ Two ways to use it, with the same results:
   paste your reports on the page.
 - **On the command line:** `pipx install aprf-reader`.
 
-**Status: 0.11, beta.** Reads reports in the format of draft-ietf-mailmaint-aprf-02.
+**Status: 0.12, beta.** Reads reports in the format of draft-ietf-mailmaint-aprf-02.
 
 ## What APRF is
 
