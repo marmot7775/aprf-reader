@@ -18,6 +18,8 @@ jobs:
         python: ["3.11", "3.13"]
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
@@ -30,7 +32,7 @@ jobs:
       - run: node web/build.js
       - name: Upload coverage to Codecov
         if: matrix.python == '3.13'
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac  # v5.5.5
         with:
           use_oidc: true
           files: coverage.xml
@@ -48,11 +50,14 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: node web/build.js
-      - uses: cloudflare/wrangler-action@v3
+      # Third-party actions that see a secret or a token are pinned to a commit
+      - uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd  # v3.15.0
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -68,3 +73,11 @@ jobs:
             sleep 5
           done
           echo "live page does not show $version after 60 seconds"; exit 1
+      - name: Check the live security headers
+        run: |
+          # web/build.js writes them to dist/_headers; the meta CSP cannot set frame-ancestors
+          h=$(curl -sfI "https://aprf.dns-audit.com/?check=$GITHUB_RUN_ID-headers")
+          echo "$h"
+          for want in "frame-ancestors 'none'" "x-content-type-options: nosniff" "strict-transport-security:"; do
+            echo "$h" | grep -qi -- "$want" || { echo "missing: $want"; exit 1; }
+          done

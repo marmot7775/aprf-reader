@@ -15,7 +15,7 @@ from pathlib import Path
 from . import __version__
 from .check import alerts
 from .imap import ImapError, fetch
-from .load import load
+from .load import MAX_BYTES, load
 from .render import MARKS, clean, to_html, to_markdown, to_terminal
 from .summary import to_dict
 
@@ -98,7 +98,8 @@ def main(argv: list[str] | None = None) -> int:
         if out is not None and (why := _unwritable(out)):
             print(f"aprf-reader: cannot write {clean(str(out))}: {clean(why)}", file=sys.stderr)
             return 2
-    pasted = sys.stdin.buffer.read() if len(paths) < len(args.paths) else None
+    # One byte past the limit is enough to refuse a paste as too large
+    pasted = sys.stdin.buffer.read(MAX_BYTES + 1) if len(paths) < len(args.paths) else None
     messages = []
     if args.imap:
         host, _, port = args.imap.partition(":")

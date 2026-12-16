@@ -604,9 +604,15 @@
     return s.replace(/=\r?\n/g, '').replace(/=([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
   }
 
+  // A report email nests two or three parts deep. One nested deeper than this is refused, not
+  // walked part by part (load.py MAX_MIME_DEPTH), so a crafted message cannot hide a report
+  // past the limit or make the page recurse without end.
+  const MAX_MIME_DEPTH = 20;
+  const TOO_DEEP_MAIL = 'parts nested more than ' + MAX_MIME_DEPTH + ' deep; a report email needs two or three';
+
   // One email (as a latin1 string) to its leaf parts, descending into attached emails
   function mimeParts(raw, out, depth, owner) {
-    if (depth > 20) return out;
+    if (depth > MAX_MIME_DEPTH) throw new ReportError(TOO_DEEP_MAIL);
     const split = /\r?\n\r?\n/.exec(raw);
     const head = split ? raw.slice(0, split.index) : raw;
     const body = split ? raw.slice(split.index + split[0].length) : '';
@@ -1280,7 +1286,10 @@
   const n = (v, low) => (v === null ? '' : countText(v, low));
   // CommonMark section 2.1 ends a line at LF, CR or CRLF; U+2028 and U+2029 are line breaks to
   // other readers. Each becomes one space, so provider text cannot split a table row.
-  const md = (t) => t.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r\n|[\r\n\u2028\u2029]/g, ' ');
+  const md = (t) => t.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r\n|[\r\n\u2028\u2029]/g, ' ')
+    // Control characters as \xNN, as render.py clean() writes them: a saved or piped summary
+    // often ends up in a terminal, where an escape sequence from a report would act
+    .replace(/[\x00-\x1f\x7f-\x9f]/g, (c) => '\\x' + c.charCodeAt(0).toString(16).padStart(2, '0'));
   const plural = (k, word) => k + ' ' + word + (k === 1 ? '' : 's');
   const countsLine = (loaded, ss) => plural(loaded.reports.length, 'report') + ' in ' + plural(ss.length, 'stream') + '.';
   const span = (s) => (s.first === s.last ? s.first : s.first + ' to ' + s.last) + ': ' + plural(s.days.length, 'report') + (s.missing ? ', ' + plural(s.missing, 'day') + ' with no report' : '');
