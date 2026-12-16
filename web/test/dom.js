@@ -1,6 +1,7 @@
 // A stand-in for the browser, just large enough to run ui/app.js under Node: elements that
 // keep their children, attributes and listeners, and a fetch that records what was sent
-// and sends nothing. Not a browser: nothing is laid out or drawn.
+// and sends nothing. A DNS lookup from the setup check is recorded apart, in asked, and
+// answered from the zone the test hands to page(). Not a browser: nothing is laid out or drawn.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -39,9 +40,10 @@ class El {
   all(pred) { const out = []; for (const k of this.kids) if (k instanceof El) { if (pred(k)) out.push(k); out.push(...k.all(pred)); } return out; }
 }
 
-// Builds the page's scripts into a fresh sandbox. Returns { $, document, sent, settle }:
-// $ finds an element by id, sent lists every body handed to fetch, with its URL.
-function page() {
+// Builds the page's scripts into a fresh sandbox. Returns { $, document, sent, asked, settle }:
+// $ finds an element by id, sent lists every body handed to fetch, with its URL, and asked
+// lists every DNS name looked up. zone is { name: [txt, ...] }; any other name does not exist.
+function page(zone) {
   const doc = { byId: {}, focused: null, listeners: {}, referrer: '' };
   const make = (tag) => new El(doc, tag);
   doc.createElement = make;
@@ -52,14 +54,24 @@ function page() {
   doc.body = make('body');
   doc.execCommand = () => true;
   // The elements ui/page.html gives an id that app.js looks up
-  for (const id of ['status', 'results', 'files', 'folder', 'pick-files', 'pick-folder', 'paste-read', 'paste-box', 'sample', 'input', 'theme-toggle']) make('div').setAttribute('id', id);
+  for (const id of ['status', 'results', 'files', 'folder', 'pick-files', 'pick-folder', 'paste-read', 'paste-box', 'sample', 'input', 'theme-toggle', 'setup-go', 'setup-domain', 'setup-selector', 'setup-out']) make('div').setAttribute('id', id);
   doc.byId.status.hidden = true;
   doc.byId.results.hidden = true;
   const sent = [];
+  const asked = [];
   const sandbox = {
-    document: doc, console, URL, Blob, TextEncoder, TextDecoder, Intl, setTimeout, clearTimeout, DecompressionStream, atob, btoa,
+    document: doc, console, URL, Blob, AbortController, TextEncoder, TextDecoder, Intl, setTimeout, clearTimeout, DecompressionStream, atob, btoa,
     crypto: require('crypto').webcrypto,
-    fetch: (url, init) => { sent.push({ url, body: JSON.parse(init.body) }); return Promise.resolve({}); },
+    fetch: (url, init) => {
+      if (String(url).startsWith('https://cloudflare-dns.com/')) {
+        const name = new URL(url).searchParams.get('name');
+        asked.push(name);
+        const hit = (zone || {})[name];
+        return Promise.resolve({ ok: true, json: async () => (hit ? { Status: 0, Answer: hit.map((txt) => ({ type: 16, data: '"' + txt + '"' })) } : { Status: 3 }) });
+      }
+      sent.push({ url, body: JSON.parse(init.body) });
+      return Promise.resolve({});
+    },
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     localStorage: { getItem: () => null, setItem() {} },
     navigator: { clipboard: { writeText: () => Promise.resolve() } },
@@ -70,6 +82,7 @@ function page() {
   vm.createContext(sandbox);
   const read = (p) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
   vm.runInContext(read('src/aprf.js'), sandbox);
+  vm.runInContext(read('src/setup.js'), sandbox);
   sandbox.APRF_VERSION = 'test';
   sandbox.APRF_SAMPLE = fs.readFileSync(path.join(__dirname, '../../tests/fixtures/sample_six_weeks.json'), 'utf8');
   vm.runInContext(read('ui/app.js'), sandbox);
@@ -90,7 +103,7 @@ function page() {
     $('paste-read').click();
     await settle(notes);
   };
-  return { $, document: doc, sent, settle, paste };
+  return { $, document: doc, sent, asked, settle, paste };
 }
 
 module.exports = { page, El };

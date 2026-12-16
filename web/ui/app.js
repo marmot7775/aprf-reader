@@ -531,6 +531,36 @@
   });
   $('sample').addEventListener('click', () => run([{ name: 'sample.json', file: new Blob([window.APRF_SAMPLE]) }], 'sample'));
 
+  // ---- the setup check ----
+  // Looks up the APRF record for a typed domain. src/setup.js holds the rules
+  // and writes every word; nothing is looked up until the button is pressed,
+  // and a newer press replaces an older answer still on its way.
+  const Setup = window.APRFSetup;
+  let setupRun = 0;
+  function setupSay(said) {
+    const out = $('setup-out');
+    const chip = said.word ? h('span', { class: 'chip ' + (said.state === 'bad' ? 'look' : said.state) }, said.state === 'none' ? icon(ICON.none) : icon(said.state === 'ok' ? ICON.ok : ICON.look), said.word) : null;
+    out.replaceChildren(...[
+      h('p', { class: 'headline' }, chip, h('span', {}, said.headline)),
+      said.records && said.records.length ? h('dl', {}, said.records.flatMap((r) => [h('dt', {}, Setup.UI.published + ' ', h('span', { class: 'mono' }, r.name)), h('dd', {}, r.record)])) : null,
+      said.lines && said.lines.length ? h('ul', {}, said.lines.map((l) => h('li', { class: l.state }, l.text))) : null].filter(Boolean));
+  }
+  async function setupCheck() {
+    const typed = Setup.parseInput($('setup-domain').value, $('setup-selector').value);
+    if (!typed.domain) { setupRun++; setupSay({ state: 'none', headline: Setup.UI.noDomain }); $('setup-domain').focus(); return; }
+    if (!typed.selectorOk) { setupRun++; setupSay({ state: 'none', headline: Setup.UI.badSelector }); $('setup-selector').focus(); return; }
+    const mine = ++setupRun;
+    setupSay({ state: 'none', headline: Setup.UI.working });
+    let said;
+    try { said = Setup.describe(await Setup.check(typed.domain, typed.selector, (url, init) => fetch(url, init))); }
+    catch (e) { said = Setup.describe({ failed: '_aprf._domainkey.' + typed.domain }); }
+    if (mine === setupRun) setupSay(said);
+  }
+  if ($('setup-go')) {
+    $('setup-go').addEventListener('click', setupCheck);
+    for (const id of ['setup-domain', 'setup-selector']) $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); setupCheck(); } });
+  }
+
   const zone = $('input');
   // Text dragged onto the paste box goes into the box, as the browser does by itself
   const textIntoBox = (e) => e.target.closest && e.target.closest('textarea') && !Array.from(e.dataTransfer.types).includes('Files');
