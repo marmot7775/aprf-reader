@@ -42,7 +42,7 @@ def test_a_missing_report_is_one_line_however_long_the_gap(tmp_path):
 
 def test_a_gap_that_closed_is_still_one_line(tmp_path):
     loaded = load([put(tmp_path, {0: 100, 3: 100, 4: 100})])
-    assert alerts(loaded, date(2026, 10, 5), 4) == [NAME + "no report from 2026-10-02; the last one is for 2026-10-01."]
+    assert alerts(loaded, date(2026, 10, 5), 4) == [NAME + "no report for 2026-10-02 to 2026-10-03; reports came for 2026-10-01 and 2026-10-04."]
 
 
 def test_cli_prints_only_news_and_exits_3(tmp_path, capsys):
@@ -69,14 +69,22 @@ def test_seen_file_reports_each_thing_once(tmp_path, capsys):
     assert seen.read_text() == ROSE + "\n" + late + "\n"
 
 
-def test_check_is_quiet_about_skips_but_not_about_no_reports(tmp_path, capsys):
+def test_check_says_a_report_was_refused_and_that_none_was_found(tmp_path, capsys):
     p = put(tmp_path, {3: 100, 4: 100})
     bad = tmp_path / "bad.json"
     bad.write_text("{")
-    assert main([str(p), str(bad), "--check", "--today", "2026-10-06"]) == 0
-    assert capsys.readouterr().err == ""
+    assert main([str(p), str(bad), "--check", "--today", "2026-10-06"]) == 3
+    out = capsys.readouterr()
+    assert out.out.startswith(f"skipped {bad}: not valid JSON, which section 5 requires") and out.err == ""
+    # With --seen it is said once
+    seen = tmp_path / "seen.txt"
+    assert main([str(p), str(bad), "--check", "--today", "2026-10-06", "--seen", str(seen)]) == 3
+    assert main([str(p), str(bad), "--check", "--today", "2026-10-06", "--seen", str(seen)]) == 0
+    capsys.readouterr()
+    # Nothing read at all is status 1, as README says, after the refusals
     assert main([str(bad), "--check"]) == 1
-    assert "no APRF reports found" in capsys.readouterr().err
+    out = capsys.readouterr()
+    assert "no APRF reports found" in out.err and out.out.startswith("skipped ")
 
 
 def test_flags_that_do_not_go_together(tmp_path, capsys):
@@ -98,3 +106,42 @@ def test_a_slow_climb_over_two_weeks_is_news(tmp_path):
     lines = alerts(loaded, date(2026, 10, 15), 3, gaps=False)
     assert len(lines) == 1 and lines[0].startswith(NAME + "unwanted ran higher over the 7 days to 2026-10-14")
     assert alerts(loaded, date(2026, 10, 25), 3, gaps=False) == []
+
+
+def test_a_refused_report_is_named_for_its_day_and_not_called_missing(tmp_path, capsys):
+    p = put(tmp_path, {d: 100 for d in range(10)})
+    refused = tmp_path / "refused.json"
+    refused.write_text(json.dumps([rep(d, [{"classification": {"inbox": "1000+"}}]) for d in (10, 11)]))
+    lines = alerts(load([p, refused]), date(2026, 10, 13), 3)
+    assert lines == [
+        NAME + f"report for 2026-10-11 skipped ({refused} report 1): body[0].classification.inbox is not a count (section 6): \"1000+\"",
+        NAME + f"report for 2026-10-12 skipped ({refused} report 2): body[0].classification.inbox is not a count (section 6): \"1000+\"",
+    ]
+    # A refused day outside the window is old news
+    assert alerts(load([p, refused]), date(2026, 10, 20), 3, gaps=False) == []
+    # A missing day after a refused one is still missing
+    p2 = put(tmp_path, {d: 100 for d in range(10)})
+    one = tmp_path / "one.json"
+    one.write_text(json.dumps([rep(10, [{"classification": {"inbox": "1000+"}}])]))
+    gaps = [a for a in alerts(load([p2, one]), date(2026, 10, 14), 4) if "no report" in a]
+    assert gaps == [NAME + "no report from 2026-10-12; the last one is for 2026-10-10."]
+
+
+def test_mail_with_no_report_is_not_news(tmp_path):
+    p = put(tmp_path, {3: 100, 4: 100})
+    note = tmp_path / "note.eml"
+    note.write_text("Subject: hello\n\nNot a report.\n")
+    assert alerts(load([p, note]), date(2026, 10, 6), 3) == []
+
+
+def test_a_hole_in_the_middle_names_the_reports_either_side(tmp_path):
+    loaded = load([put(tmp_path, {**{d: 100 for d in range(9)}, 10: 100, 11: 100})])
+    assert alerts(loaded, date(2026, 10, 13), 3) == [NAME + "no report for 2026-10-10; reports came for 2026-10-09 and 2026-10-11."]
+
+
+def test_a_window_that_reaches_before_the_first_date_is_not_a_traceback(tmp_path, capsys):
+    p = put(tmp_path, {3: 100, 4: 900})
+    assert main([str(p), "--check", "--within", "1000000", "--today", "2026-10-06"]) == 3
+    assert capsys.readouterr().out == ROSE + "\n"
+    assert main([str(p), "--check", "--today", "0001-01-02"]) == 0
+    assert main([str(p), "--check", "--within", str(10 ** 12), "--today", "2026-10-06"]) == 3

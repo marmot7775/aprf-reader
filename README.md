@@ -50,7 +50,9 @@ the changes worth a look. A count the latest report does not carry is shown
 with the day it was last reported. Piped, or written to a file with `--md PATH`,
 the output is Markdown with the full daily tables. `--json` prints the summary
 as data; with `--md PATH` as well, the JSON is printed and the Markdown is
-still written to the file. `--json` and `--markdown` both print, so give one.
+still written to the file, and the same goes for `--markdown`. `--json` and
+`--markdown` both print, so give one. `--since`, `--folder`, `--all-mail` and
+`--user` go with `--imap`, and are refused without it.
 Where standard output is not UTF-8, as when output is piped on Windows, a
 character it cannot hold is written as an escape such as `\u30e1`, and the
 terminal overview draws its marks in plain ASCII.
@@ -138,17 +140,24 @@ read:
 0 9 * * * APRF_IMAP_PASSWORD=... aprf-reader --imap imap.gmail.com --user you@gmail.com --folder APRF --check --seen ~/.aprf-seen
 ```
 
-It reports three things from the last 3 days (`--within DAYS` for more or
+It reports four things from the last 3 days (`--within DAYS` for more or
 fewer): a change worth a look, a week that ran higher or lower than the week
-before, and a run of days with no report. The exit status is 3 when it
-printed anything, 0 when it did not, and 2 when it could not read or write
-something.
+before, a report that came and was skipped, and a run of days with no report.
+A skipped report whose header could be read is dated by its day and is not
+called missing; a file it could not read at all, such as one that is not
+valid JSON, is a line on every run. Mail with no report in it is not news.
+The exit status is 3 when it printed anything, 0 when it did not, 2 when it
+could not read or write something, and 1 when it found no report to read at
+all (after any lines for reports it skipped).
 
 A provider sends the report for a day on the day after, so a day counts as
 missed once it is two days old. A provider also sends nothing for a day with
 no mail, so a missing report is a question, not a fault; `--ignore-gaps`
 leaves those lines out. A run of missing days is one line, dated by its first
-day, however long it gets.
+day, however long it gets: "no report from" that day, and the last report
+before it. Once a later report comes, the run is a hole in the middle, and its
+line says so once more: "no report for" the days, and the reports either
+side.
 
 Without `--seen`, a finding is printed on each run while it is inside the
 window. `--seen FILE` keeps the lines already printed in that file and does

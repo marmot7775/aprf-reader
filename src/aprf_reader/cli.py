@@ -56,14 +56,14 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="aprf-reader", description="Summarise APRF placement reports.")
     p.add_argument("paths", nargs="*", type=Path,
                    help="report files (.json, .json.gz, .eml, .mbox, .zip) or folders; - reads a pasted report or email from stdin")
-    p.add_argument("--md", type=Path, help="write the summary as Markdown here instead of printing it")
+    p.add_argument("--md", type=Path, help="write the summary as Markdown here; nothing is printed unless --json or --markdown is given too")
     p.add_argument("--html", type=Path, help="also write a self-contained HTML page here")
     p.add_argument("--markdown", action="store_true", help="print Markdown with daily tables, even in a terminal")
     p.add_argument("--json", action="store_true", help="print the summary as JSON (with --md PATH, the Markdown is still written there)")
     imap = p.add_argument_group("reading a mailbox over IMAP (read-only: nothing is marked read, moved or deleted)")
     imap.add_argument("--imap", metavar="HOST[:PORT]", help="IMAP server, such as imap.gmail.com; TLS on port 993 unless given")
     imap.add_argument("--user", help="IMAP login name; the password is read from APRF_IMAP_PASSWORD or asked for")
-    imap.add_argument("--folder", default="INBOX", help="folder to read (default INBOX)")
+    imap.add_argument("--folder", help="folder to read (default INBOX)")
     imap.add_argument("--since", type=date.fromisoformat, metavar="YYYY-MM-DD", help="only mail received on or after this day")
     imap.add_argument("--all-mail", action="store_true", help='read every message in the folder, not only subjects with "APRF:"')
     check = p.add_argument_group("checking for news, for a daily run from cron (prints only what is new; exit status 3 when there is any)")
@@ -89,6 +89,9 @@ def main(argv: list[str] | None = None) -> int:
         p.error("--seen, --ignore-gaps and --today go with --check")
     if args.within < 1:
         p.error("--within must be at least 1")
+    if not args.imap and (args.since or args.folder or args.all_mail or args.user):
+        p.error("--since, --folder, --all-mail and --user go with --imap")
+    folder = args.folder or "INBOX"
 
     paths = [x for x in args.paths if str(x) != "-"]
     for path in paths:
@@ -116,18 +119,23 @@ def main(argv: list[str] | None = None) -> int:
                 p.error("no password: set APRF_IMAP_PASSWORD or run it in a terminal")
         try:
             # Fetched in full before reading, so a dropped connection leaves no half summary
-            messages = list(fetch(host, args.user, password, args.folder, int(port or 993), args.since, args.all_mail))
+            messages = list(fetch(host, args.user, password, folder, int(port or 993), args.since, args.all_mail))
         # imaplib.IMAP4.error and UnicodeError are a backstop; fetch() turns what it can into ImapError
         except (ImapError, imaplib.IMAP4.error, OSError, UnicodeError) as e:
             print(f"aprf-reader: {args.imap}: {clean(str(e))}", file=sys.stderr)
             return 2
         # --check stays silent unless there is news, so cron sends mail only then
         if not args.check:
-            print(f"read {len(messages)} message{'s' if len(messages) != 1 else ''} from {args.folder} on {host}", file=sys.stderr)
-    loaded = load(paths, pasted, messages, f"imap://{args.imap}/{args.folder}" if args.imap else "mailbox")
+            print(f"read {len(messages)} message{'s' if len(messages) != 1 else ''} from {folder} on {host}", file=sys.stderr)
+    loaded = load(paths, pasted, messages, f"imap://{args.imap}/{folder}" if args.imap else "mailbox")
+    # --check prints a refused report as a line of its own, as news (check.alerts)
     for where, reason in [] if args.check else loaded.skipped:
         print(f"skipped {clean(where)}: {clean(reason)}", file=sys.stderr)
     if not loaded.reports:
+        if args.check:
+            # Reports that came and were refused are still worth a line before the status
+            sys.stdout.write("".join(a + "\n" for a in alerts(loaded, args.today or datetime.now(timezone.utc).date(),
+                                                                args.within, not args.ignore_gaps)))
         print("no APRF reports found", file=sys.stderr)
         return 1
 
@@ -159,9 +167,11 @@ def main(argv: list[str] | None = None) -> int:
         text = "".join(a + "\n" for a in news)
     elif args.json:
         text = json.dumps(to_dict(loaded), indent=2) + "\n"
+    elif args.markdown:
+        text = to_markdown(loaded)
     elif args.md:
         pass
-    elif args.markdown or not sys.stdout.isatty():
+    elif not sys.stdout.isatty():
         text = to_markdown(loaded)  # pipes get Markdown, which other tools read
     else:
         color = "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"

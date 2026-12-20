@@ -40,6 +40,9 @@ class Loaded:
     warnings: list[tuple[str, str, str]] = field(default_factory=list)
     # Files whose report bytes were already read, often the same report as .json and .eml
     copies: int = 0
+    # By where it was skipped: (source, domain, selector, day) of a report whose header was read
+    # and whose body was refused (ReportError.about)
+    refused: dict[str, tuple] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -401,11 +404,15 @@ def load(paths: Iterable[Path], pasted: bytes | None = None,
             return
         if isinstance(items, ReportError):
             out.skipped.append((where, str(items)))
+            if items.about:
+                out.refused[where] = items.about
             return
         for i, r in enumerate(items, 1):
             label = f"{where} report {i}" if len(items) > 1 else where
             if isinstance(r, ReportError):
                 out.skipped.append((label, str(r)))
+                if r.about:
+                    out.refused[label] = r.about
                 continue
             out.warnings += [(w, d, label) for w, d in r.warnings]
             # Section 8.2: a later report for the same name and day overwrites the earlier.

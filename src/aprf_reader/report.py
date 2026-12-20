@@ -42,7 +42,11 @@ MAX_SEGMENT_PARTS = 4
 
 
 class ReportError(ValueError):
-    """The data is not an APRF report this module can read."""
+    """The data is not an APRF report this module can read. about is (source, domain,
+    selector, day) when the header could be read and only the body was refused, so a daily
+    check can say that day's report came and was skipped, rather than that it is missing."""
+
+    about: tuple[str, str, str, date] | None = None
 
 
 @dataclass(frozen=True)
@@ -307,12 +311,16 @@ def _report(obj: object) -> Report:
         raise ReportError(f"header.report_end is out of range (section 5.2.1): {_shown(end)}") from None
     if start % DAY or end != start + DAY - 1:
         raise ReportError(ONE_DAY)
-    body = obj.get("body", [])
-    if not isinstance(body, list):
-        raise ReportError("body is not a list of segments (section 5.2.2)")
-    buckets: dict[str, tuple[int, int]] = {}
-    segments = tuple(_segment(s, i, buckets) for i, s in enumerate(body))
     source, version = _header_text(h, "source"), _header_text(h, "version")
+    body = obj.get("body", [])
+    buckets: dict[str, tuple[int, int]] = {}
+    try:
+        if not isinstance(body, list):
+            raise ReportError("body is not a list of segments (section 5.2.2)")
+        segments = tuple(_segment(s, i, buckets) for i, s in enumerate(body))
+    except ReportError as e:
+        e.about = (source or "unknown", h["dkim_domain"], h["dkim_selector"], _day(end))
+        raise
     sdi = _text(h.get("sdi_used")) or ""
     return Report(
         source=source or "unknown",
