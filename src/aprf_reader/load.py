@@ -7,6 +7,8 @@ import hashlib
 import io
 import mailbox
 import re
+import shutil
+import tempfile
 import zipfile
 import zlib
 from collections.abc import Iterable, Iterator
@@ -131,10 +133,20 @@ def _attachments(msg: Message, label: str) -> Iterator[tuple[str, bytes, Mail]]:
             yield where, data, mail(False)
 
 
+# Every Outlook .msg file is an OLE compound file, which starts with these eight bytes. Dragging a
+# message out of Outlook for Windows gives one; it is not JSON, so the draft has nothing to do
+# with why it is refused.
+OLE = bytes.fromhex("d0cf11e0a1b11ae1")
+OUTLOOK_MSG = ("an Outlook .msg file or another Microsoft compound file, which this reader does not open; "
+               "save the message as .eml, or save the report attachment")
+
+
 def _payloads(label: str, data: bytes) -> Iterator[tuple[str, bytes, Mail | None]]:
     """Yield (label, report JSON bytes, how it arrived) for each report in one file's bytes."""
     if len(data) > MAX_BYTES:
         raise ReportError("larger than 10 MB")
+    if data[:8] == OLE:
+        raise ReportError(OUTLOOK_MSG)
     if label.lower().endswith(".eml"):
         found = list(_attachments(_email(data), label))
         if not found:
@@ -148,10 +160,15 @@ def _payloads(label: str, data: bytes) -> Iterator[tuple[str, bytes, Mail | None
 
 ZIP_METHOD = ("packed in the zip with a method this reader does not unpack, such as bzip2 or LZMA; "
               "zip it again the standard way")
+NESTED_ZIP = "a zip inside a zip is not read; unzip it first"
+EMPTY_ZIP = "no report files in the zip"
 
 
-def _zip(path: Path, out: Loaded) -> Iterator[tuple[str, bytes]]:
-    """Yield (label, bytes) for each report file in a zip, in name order; a bad member is skipped, not fatal."""
+def _zip(path: Path, out: Loaded) -> Iterator[tuple[str, bytes | None, Path | None]]:
+    """Yield (label, bytes, None) for each report file in a zip, in name order, and (label,
+    None, a temporary copy) for a mailbox export in it, such as Google Takeout's Mail/<label>.mbox
+    or Apple Mail's Name.mbox/mbox, which can be large and is read one message at a time. The
+    copy is there until the next member is asked for. A bad member is skipped, not fatal."""
     try:
         z = zipfile.ZipFile(path)
     except zipfile.BadZipFile:
@@ -159,21 +176,35 @@ def _zip(path: Path, out: Loaded) -> Iterator[tuple[str, bytes]]:
     with z:
         # __MACOSX holds Finder metadata copies named like the real files
         members = sorted((i for i in z.infolist() if not i.is_dir() and not i.filename.startswith("__MACOSX/")
-                          and i.filename.lower().endswith(SUFFIXES)), key=lambda i: name_order(i.filename))
+                          and (i.filename.lower().endswith(SUFFIXES) or _is_mbox(Path(i.filename)))),
+                         key=lambda i: name_order(i.filename))
         if len(members) > MAX_ZIP_ENTRIES:
             raise ReportError(f"more than {MAX_ZIP_ENTRIES:,} report files in one zip")
+        if not members:
+            raise ReportError(EMPTY_ZIP)
         for i in members:
             label = f"{path}/{i.filename}"
             name = i.filename.lower()
-            if name.endswith((".zip", ".mbox")):
-                out.skipped.append((label, "a zip or mailbox inside a zip is not read; unzip it first"))
+            box = _is_mbox(Path(i.filename))
+            if name.endswith(".zip"):
+                out.skipped.append((label, NESTED_ZIP))
             elif i.flag_bits & 1:
                 out.skipped.append((label, "encrypted in the zip"))
-            elif i.file_size > MAX_BYTES:
-                out.skipped.append((label, "larger than 10 MB"))
             elif i.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
                 # zipfile can unpack bzip2 and LZMA too, but a browser cannot, and both read the same
                 out.skipped.append((label, ZIP_METHOD))
+            elif box:
+                with tempfile.TemporaryDirectory() as tmp:
+                    copy = Path(tmp) / "mbox"
+                    try:
+                        with z.open(i) as f, copy.open("wb") as to:
+                            shutil.copyfileobj(f, to)
+                    except (zipfile.BadZipFile, NotImplementedError, zlib.error, EOFError, OSError):
+                        out.skipped.append((label, "could not be unpacked from the zip"))
+                        continue
+                    yield label, None, copy
+            elif i.file_size > MAX_BYTES:
+                out.skipped.append((label, "larger than 10 MB"))
             else:
                 try:
                     with z.open(i) as f:
@@ -181,7 +212,7 @@ def _zip(path: Path, out: Loaded) -> Iterator[tuple[str, bytes]]:
                 except (zipfile.BadZipFile, NotImplementedError, zlib.error, EOFError, OSError):
                     out.skipped.append((label, "could not be unpacked from the zip"))
                     continue
-                yield label, data
+                yield label, data, None
 
 
 def _mbox_message(f) -> Message | ReportError:
@@ -196,13 +227,15 @@ def _mbox_message(f) -> Message | ReportError:
 NO_MESSAGES = "no messages found; a mailbox export starts each message with a From line"
 
 
-def _mbox(path: Path, out: Loaded) -> Iterator[tuple[str, bytes, Mail | None]]:
-    """Yield reports from a mailbox export; one skip line for all mail with none attached."""
+def _mbox(path: Path, out: Loaded, name: str | None = None) -> Iterator[tuple[str, bytes, Mail | None]]:
+    """Yield reports from a mailbox export; one skip line for all mail with none attached. name
+    is what to call it, when path is a copy (a mailbox taken out of a zip)."""
+    name = name or str(path)
     box = mailbox.mbox(path, factory=_mbox_message, create=False)
     without = count = 0
     try:
         for count, msg in enumerate(box, 1):
-            label = f"{path} message {count}"
+            label = f"{name} message {count}"
             try:
                 if isinstance(msg, ReportError):
                     raise msg
@@ -219,12 +252,12 @@ def _mbox(path: Path, out: Loaded) -> Iterator[tuple[str, bytes, Mail | None]]:
         # No line starts "From ": often one saved email named .mbox, which is read as that email
         found = []
         if path.stat().st_size <= MAX_BYTES:
-            found = list(_attachments(_email(path.read_bytes()), str(path)))
+            found = list(_attachments(_email(path.read_bytes()), name))
         if not found:
-            out.skipped.append((str(path), NO_MESSAGES))
+            out.skipped.append((name, NO_MESSAGES))
         yield from found
     if without:
-        out.skipped.append((str(path), f"{without} message{'s' if without != 1 else ''} with no report attached"))
+        out.skipped.append((name, f"{without} message{'s' if without != 1 else ''} with no report attached"))
 
 
 def _differs(kept: Report, dropped: Report) -> str:
@@ -388,9 +421,9 @@ def load(paths: Iterable[Path], pasted: bytes | None = None,
     for path in _files(paths):
         try:
             if path.name.lower().endswith(".zip"):
-                for label, data in _zip(path, out):
+                for label, data, copy in _zip(path, out):
                     try:
-                        for where, d, mail in list(_payloads(label, data)):
+                        for where, d, mail in (_mbox(copy, out, label) if copy else list(_payloads(label, data))):
                             add(where, d, mail)
                     except (OSError, EOFError, zlib.error, ReportError) as e:
                         out.skipped.append((label, str(e)))

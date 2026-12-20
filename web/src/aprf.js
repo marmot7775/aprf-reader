@@ -553,7 +553,7 @@
   }
 
   // Without a format, a gzip file; with 'deflate-raw', one zip member
-  async function gunzip(bytes, format) {
+  async function gunzip(bytes, format, room) {
     if (!format) return gunzipMembers(bytes);
     const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format)).getReader();
     const chunks = [];
@@ -563,7 +563,7 @@
         const { done, value } = await reader.read();
         if (done) break;
         size += value.length;
-        if (size > MAX_BYTES) throw new ReportError(TOO_BIG_UNPACKED);
+        if (size > (room || MAX_BYTES)) throw new ReportError(TOO_BIG_UNPACKED);
         chunks.push(value);
       }
     } catch (e) {
@@ -755,7 +755,8 @@
     return out;
   }
 
-  async function unzipEntry(b, e) {
+  // room is how many bytes it may unpack: MAX_BYTES for a report file, more for a mailbox
+  async function unzipEntry(b, e, room) {
     const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
     if (e.offset + 30 > b.length || v.getUint32(e.offset, true) !== 0x04034b50) throw new ReportError('bad entry');
     const start = e.offset + 30 + v.getUint16(e.offset + 26, true) + v.getUint16(e.offset + 28, true);
@@ -763,33 +764,40 @@
     if (comp.length !== e.csize) throw new ReportError('bad entry');
     let data;
     if (e.method === 0) data = comp;
-    else if (e.method === 8) data = await gunzip(comp, 'deflate-raw');
+    else if (e.method === 8) data = await gunzip(comp, 'deflate-raw', room);
     else throw new ReportError('bad entry');
     if (data.length !== e.usize || crc32(data) !== e.crc) throw new ReportError('bad entry');
     return data;
   }
 
-  // Each report file in a zip, in name order, as { skip: [label, reason] } or the result of
-  // use(label, bytes); members unpack in parallel, and a bad one is skipped, not fatal
+  // Each report file in a zip, in name order, as { skip: [label, reason] }, the result of
+  // use(label, bytes), or { mbox: [label, bytes] } for a mailbox export in it, such as Google
+  // Takeout's Mail/<label>.mbox or Apple Mail's Name.mbox/mbox (load.py _zip). Members unpack in
+  // parallel, and a bad one is skipped, not fatal.
+  const NESTED_ZIP = 'a zip inside a zip is not read; unzip it first';
+  const EMPTY_ZIP = 'no report files in the zip';
+  const ZIPPED_MBOX_TOO_LARGE = 'larger than 256 MB unpacked, more than the page reads from a zip; unzip it, or the command line reads it';
   async function zipFiles(name, bytes, use) {
     // __MACOSX holds Finder metadata copies named like the real files
-    const members = zipEntries(bytes).filter((e) => !e.name.endsWith('/') && !e.name.startsWith('__MACOSX/') && SUFFIXES.some((x) => e.name.toLowerCase().endsWith(x)))
+    const members = zipEntries(bytes).filter((e) => !e.name.endsWith('/') && !e.name.startsWith('__MACOSX/') && wanted(e.name))
       .sort((a, b) => cmp(a.name, b.name));
     if (members.length > MAX_ZIP_ENTRIES) throw new ReportError('more than ' + fmt(MAX_ZIP_ENTRIES) + ' report files in one zip');
+    if (!members.length) throw new ReportError(EMPTY_ZIP);
     return Promise.all(members.map(async (e) => {
       const label = name + '/' + e.name;
-      const lower = e.name.toLowerCase();
-      if (lower.endsWith('.zip') || lower.endsWith('.mbox')) return { skip: [label, 'a zip or mailbox inside a zip is not read; unzip it first'] };
+      const box = isMbox(e.name);
+      if (e.name.toLowerCase().endsWith('.zip')) return { skip: [label, NESTED_ZIP] };
       if (e.flags & 1) return { skip: [label, 'encrypted in the zip'] };
-      if (e.usize > MAX_BYTES) return { skip: [label, 'larger than 10 MB'] };
       // Stored and deflate only: a browser has no bzip2 or LZMA, and load.py skips them to match
       if (e.method !== 0 && e.method !== 8) return { skip: [label, 'packed in the zip with a method this reader does not unpack, such as bzip2 or LZMA; zip it again the standard way'] };
+      if (box && e.usize > MAX_MESSAGE) return { skip: [label, ZIPPED_MBOX_TOO_LARGE] };
+      if (!box && e.usize > MAX_BYTES) return { skip: [label, 'larger than 10 MB'] };
       let data;
-      try { data = await unzipEntry(bytes, e); } catch (err) {
+      try { data = await unzipEntry(bytes, e, box ? MAX_MESSAGE : MAX_BYTES); } catch (err) {
         if (!(err instanceof ReportError)) throw err;
         return { skip: [label, 'could not be unpacked from the zip'] };
       }
-      return use(label, data);
+      return box ? { mbox: [label, data] } : use(label, data);
     }));
   }
 
@@ -904,6 +912,12 @@
   // which load.py name_order matches. Pass the files to load() through this.
   const sortFiles = (files) => files.slice().sort((a, b) => cmp(a.name, b.name));
 
+  // Every Outlook .msg file is an OLE compound file, which starts with these eight bytes; it is not
+  // JSON, so the draft has nothing to do with why it is refused (load.py OUTLOOK_MSG)
+  const OLE = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+  const OUTLOOK_MSG = 'an Outlook .msg file or another Microsoft compound file, which this reader does not open; ' +
+    'save the message as .eml, or save the report attachment';
+
   // files: [{ name, bytes }] in the order to read them. Returns { reports, skipped }.
   async function load(files) {
     // warnings: [warning, detail, where]; copies: files whose report bytes were already read
@@ -954,6 +968,7 @@
     // [label, report JSON bytes, how it arrived] for each report in one file's bytes
     async function payloadsOf(name, bytes) {
       if (bytes.length > MAX_BYTES) throw new ReportError('larger than 10 MB');
+      if (OLE.every((c, i) => bytes[i] === c)) throw new ReportError(OUTLOOK_MSG);
       if (name.toLowerCase().endsWith('.eml')) {
         const found = await attachments(latin1(bytes), name);
         if (!found.length) throw new ReportError('no report attachment, which section 8 calls for');
@@ -987,44 +1002,49 @@
       }
     }));
 
-    for (let fi = 0; fi < files.length; fi++) {
-      const { name, bytes } = files[fi];
-      const r = ready[fi];
-      if (r) { if (r.zip) r.zip.forEach(apply); else apply(r); continue; }
-      try {
-        if (isMbox(name)) {
-          // An mbox can be large, so only its attachments are size-checked
-          let without = 0;
-          const msgs = mboxMessages(bytes);
-          if (!msgs.length) {
-            // No line starts "From ": often one saved email named .mbox, which is read as that email
-            const found = bytes.length > MAX_BYTES ? [] : await attachments(latin1(bytes), name);
-            if (!found.length) out.skipped.push([name, NO_MESSAGES]);
-            for (const [w, d, m] of found) add(w, d, m, await sha256(d));
-            continue;
-          }
-          for (let i = 0; i < msgs.length; i++) {
-            const label = name + ' message ' + (i + 1);
-            if (msgs[i].length > MAX_MESSAGE) {
-              out.skipped.push([label, MESSAGE_TOO_LARGE]);
-              continue;
-            }
-            let found;
-            try { found = await attachments(latin1(msgs[i]), label); } catch (e) {
-              if (!(e instanceof ReportError)) throw e;
-              out.skipped.push([label, e.message]);
-              continue;
-            }
-            if (!found.length) without++;
-            for (const [w, d, m] of found) add(w, d, m, await sha256(d));
-          }
-          if (without) out.skipped.push([name, without + ' message' + (without === 1 ? '' : 's') + ' with no report attached']);
+    // A mailbox export, read one message at a time, with one skip line for all mail with no
+    // report attached; only its attachments are size-checked, since an mbox can be large
+    async function readMbox(name, bytes) {
+      let without = 0;
+      const msgs = mboxMessages(bytes);
+      if (!msgs.length) {
+        // No line starts "From ": often one saved email named .mbox, which is read as that email
+        const found = bytes.length > MAX_BYTES ? [] : await attachments(latin1(bytes), name);
+        if (!found.length) out.skipped.push([name, NO_MESSAGES]);
+        for (const [w, d, m] of found) add(w, d, m, await sha256(d));
+        return;
+      }
+      for (let i = 0; i < msgs.length; i++) {
+        const label = name + ' message ' + (i + 1);
+        if (msgs[i].length > MAX_MESSAGE) {
+          out.skipped.push([label, MESSAGE_TOO_LARGE]);
           continue;
         }
-      } catch (e) {
+        let found;
+        try { found = await attachments(latin1(msgs[i]), label); } catch (e) {
+          if (!(e instanceof ReportError)) throw e;
+          out.skipped.push([label, e.message]);
+          continue;
+        }
+        if (!found.length) without++;
+        for (const [w, d, m] of found) add(w, d, m, await sha256(d));
+      }
+      if (without) out.skipped.push([name, without + ' message' + (without === 1 ? '' : 's') + ' with no report attached']);
+    }
+    const readSafely = async (name, bytes) => {
+      try { await readMbox(name, bytes); } catch (e) {
         if (!(e instanceof ReportError)) throw e;
         out.skipped.push([name, e.message]);
       }
+    };
+
+    for (let fi = 0; fi < files.length; fi++) {
+      const { name, bytes } = files[fi];
+      const r = ready[fi];
+      if (r && r.zip) {
+        for (const member of r.zip) { if (member.mbox) await readSafely(...member.mbox); else apply(member); }
+      } else if (r) apply(r);
+      else await readSafely(name, bytes);
     }
     return out;
   }
@@ -1471,16 +1491,26 @@ tr.gap td{background:var(--gap);color:var(--muted)}tr.trend td{border-bottom:2px
   // written for a person reading the page; these codes are written to be counted.
   // A code never carries the filename or the exception text, so a note can say
   // what kind of file was refused without saying anything about whose it was.
+  // too_deep and unsupported_format are newer than the rest: dns-audit.com keeps a closed set of
+  // codes and ignores one it does not know, so it needs them added to count them.
   const SKIP_CODES = [
     [/inside a zip is not read/, 'nested_archive'],
     [/^encrypted in the zip$/, 'encrypted'],
     [/^larger than /, 'too_large'],
+    // An attachment over the cap: the reason starts with its label
+    [/ is larger than 10 MB$/, 'too_large'],
     [/^too large for the browser/, 'too_large'],
     [/could not be unpacked/, 'unpack_failed'],
     [/does not unpack/, 'unpack_failed'],
+    // A broken archive is a file that could not be unpacked, not a report that could not be read
+    [/^not a readable (gzip|zip) file$/, 'unpack_failed'],
     [/with no report attached$/, 'no_report_attached'],
     [/^no messages found/, 'no_report_attached'],
+    [/^no report attachment, which section 8 calls for$/, 'no_report_attached'],
+    [/^no report files in the zip$/, 'no_report_attached'],
     [/report files in one zip$/, 'zip_too_many'],
+    [/^parts nested more than \d+ deep/, 'too_deep'],
+    [/^an Outlook \.msg file/, 'unsupported_format'],
   ];
   // Anything unmatched is 'parse_failed': a parse failure, which is the one skip
   // reason that may mean the reader has a bug rather than the file being wrong.
