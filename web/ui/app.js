@@ -180,8 +180,69 @@
     return v >= 1e9 ? f(v / 1e9, 'B') : v >= 1e6 ? f(v / 1e6, 'M') : v >= 1000 ? f(v / 1000, 'k') : String(v);
   };
 
+  // Hover, tap and keys on a chart: a crosshair on the nearest day and its value in a tip, and
+  // the day picked by key or tap read out by a screen reader. pts are [day offset, ...] in day
+  // order, x(offset) and y(point) place them, value(point, day) is the text for a day, and
+  // name starts what is read out. Returns the tip and the live region, to go after the svg.
+  function readable(svg, stream, pts, geo) {
+    const { x, y, value, name, T, H, B, W, L, R } = geo;
+    const oneDay = stream.first === stream.last;
+    const span = Math.max(1, APRF.dayOffset(stream.first, stream.last));
+    svg.setAttribute('tabindex', '0');
+    const cross = s('line', { class: 'cross', y1: T, y2: H - B, visibility: 'hidden' });
+    const dot = s('circle', { class: 'dot', r: 4, visibility: 'hidden' });
+    svg.append(cross, dot);
+    const tip = h('div', { class: 'tip', hidden: true });
+    // The day picked by key or tap, read out by a screen reader; hovering does not announce
+    const said = h('p', { class: 'sr-only', 'aria-live': 'polite' });
+    let at = null;
+    function show(dx, announce) {
+      at = Math.max(0, Math.min(span, dx));
+      const p = pts.find((q) => q[0] === at);
+      const day = APRF.addDays(stream.first, at);
+      cross.setAttribute('x1', x(at)); cross.setAttribute('x2', x(at)); cross.setAttribute('visibility', 'visible');
+      if (p) { dot.setAttribute('cx', x(at)); dot.setAttribute('cy', y(p)); dot.setAttribute('visibility', 'visible'); } else dot.setAttribute('visibility', 'hidden');
+      const text = value(p, day);
+      tip.replaceChildren(h('b', {}, text), h('span', {}, when(day, true)));
+      if (announce) said.textContent = name + ', ' + when(day, true) + ': ' + text;
+      tip.hidden = false;
+      const box = svg.getBoundingClientRect();
+      const host = svg.parentElement.getBoundingClientRect();
+      const px = box.left - host.left + (x(at) / W) * box.width;
+      tip.style.top = (box.top - host.top - 8) + 'px';
+      tip.style.left = Math.min(Math.max(4, px - tip.offsetWidth / 2), host.width - tip.offsetWidth - 4) + 'px';
+      tip.style.transform = 'translateY(-100%)';
+    }
+    function hide() { cross.setAttribute('visibility', 'hidden'); dot.setAttribute('visibility', 'hidden'); tip.hidden = true; }
+    const nearest = (clientX) => {
+      const box = svg.getBoundingClientRect();
+      const vx = ((clientX - box.left) / box.width) * W;
+      const raw = oneDay ? 0 : ((vx - L) / (W - L - R)) * span;
+      return Math.round(raw);
+    };
+    svg.addEventListener('pointermove', (e) => show(nearest(e.clientX)));
+    // A tap sends no move, so a press shows the day too; touch-action pan-y keeps scrolling
+    svg.addEventListener('pointerdown', (e) => show(nearest(e.clientX), true));
+    // A finger lifting also leaves, which would hide the tip a tap just showed
+    svg.addEventListener('pointerleave', (e) => { if (e.pointerType !== 'touch') hide(); });
+    svg.addEventListener('blur', hide);
+    svg.addEventListener('keydown', (e) => {
+      const i = pts.findIndex((p) => p[0] === at);
+      let next = null;
+      if (e.key === 'ArrowRight') next = i < 0 ? pts[pts.length - 1] : pts[Math.min(pts.length - 1, i + 1)];
+      else if (e.key === 'ArrowLeft') next = i < 0 ? pts[0] : pts[Math.max(0, i - 1)];
+      else if (e.key === 'Home') next = pts[0];
+      else if (e.key === 'End') next = pts[pts.length - 1];
+      else if (e.key === 'Escape') { hide(); return; }
+      if (!next) return;
+      e.preventDefault();
+      show(next[0], true);
+    });
+    return [tip, said];
+  }
+
   function chart(stream, col) {
-    const name = stream.columns[col][1];
+    const name = stream.titles[col];
     const pts = stream.trend(col);
     // No day to draw: on every day some segment left the count out (aprf.js series)
     if (!pts.length) return h('figure', { class: 'chart', style: 'margin:0' }, h('p', { class: 'name' }, name), h('p', { class: 'sub' }, 'No day has this count from every segment, so there is no daily sum to show.'));
@@ -192,7 +253,7 @@
     const top = nice(Math.max(...pts.map((p) => p[1])));
     const x = (d) => L + (oneDay ? (W - L - R) / 2 : (d / span) * (W - L - R));
     const y = (v) => T + (1 - v / top) * (H - T - B);
-    const svg = s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', tabindex: '0' });
+    const svg = s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img' });
     // A day that came as a range, the provider's lowest bucket, is drawn at the top of the range
     // and written out whole: "0 to 1,000"
     const lows = stream.lows(col);
@@ -255,57 +316,9 @@
       svg.append(t);
     }
 
-    // Hover and keys: a crosshair on the nearest day, values in a tip
-    const cross = s('line', { class: 'cross', y1: T, y2: H - B, visibility: 'hidden' });
-    const dot = s('circle', { class: 'dot', r: 4, visibility: 'hidden' });
-    svg.append(cross, dot);
-    const tip = h('div', { class: 'tip', hidden: true });
-    // The day picked by key or tap, read out by a screen reader; hovering does not announce
-    const said = h('p', { class: 'sr-only', 'aria-live': 'polite' });
-    let at = null;
-    function show(dx, announce) {
-      at = Math.max(0, Math.min(span, dx));
-      const p = pts.find((q) => q[0] === at);
-      const day = APRF.addDays(stream.first, at);
-      cross.setAttribute('x1', x(at)); cross.setAttribute('x2', x(at)); cross.setAttribute('visibility', 'visible');
-      if (p) { dot.setAttribute('cx', x(at)); dot.setAttribute('cy', y(p[1])); dot.setAttribute('visibility', 'visible'); } else dot.setAttribute('visibility', 'hidden');
-      // A day can have a report that does not carry this count
-      const value = p ? text(p) : stream.byDay.has(day) ? 'no count' : 'no report';
-      tip.replaceChildren(h('b', {}, value), h('span', {}, when(day, true)));
-      if (announce) said.textContent = name + ', ' + when(day, true) + ': ' + value;
-      tip.hidden = false;
-      const box = svg.getBoundingClientRect();
-      const host = svg.parentElement.getBoundingClientRect();
-      const px = box.left - host.left + (x(at) / W) * box.width;
-      tip.style.top = (box.top - host.top - 8) + 'px';
-      tip.style.left = Math.min(Math.max(4, px - tip.offsetWidth / 2), host.width - tip.offsetWidth - 4) + 'px';
-      tip.style.transform = 'translateY(-100%)';
-    }
-    function hide() { cross.setAttribute('visibility', 'hidden'); dot.setAttribute('visibility', 'hidden'); tip.hidden = true; }
-    const nearest = (clientX) => {
-      const box = svg.getBoundingClientRect();
-      const vx = ((clientX - box.left) / box.width) * W;
-      const raw = oneDay ? 0 : ((vx - L) / (W - L - R)) * span;
-      return Math.round(raw);
-    };
-    svg.addEventListener('pointermove', (e) => show(nearest(e.clientX)));
-    // A tap sends no move, so a press shows the day too; touch-action pan-y keeps scrolling
-    svg.addEventListener('pointerdown', (e) => show(nearest(e.clientX), true));
-    // A finger lifting also leaves, which would hide the tip a tap just showed
-    svg.addEventListener('pointerleave', (e) => { if (e.pointerType !== 'touch') hide(); });
-    svg.addEventListener('blur', hide);
-    svg.addEventListener('keydown', (e) => {
-      const i = pts.findIndex((p) => p[0] === at);
-      let next = null;
-      if (e.key === 'ArrowRight') next = i < 0 ? pts[pts.length - 1] : pts[Math.min(pts.length - 1, i + 1)];
-      else if (e.key === 'ArrowLeft') next = i < 0 ? pts[0] : pts[Math.max(0, i - 1)];
-      else if (e.key === 'Home') next = pts[0];
-      else if (e.key === 'End') next = pts[pts.length - 1];
-      else if (e.key === 'Escape') { hide(); return; }
-      if (!next) return;
-      e.preventDefault();
-      show(next[0], true);
-    });
+    // A day can have a report that does not carry this count
+    const [tip, said] = readable(svg, stream, pts, { x, y: (p) => y(p[1]), T, H, B, W, L, R, name,
+      value: (p, day) => (p ? text(p) : stream.byDay.has(day) ? 'no count' : 'no report') });
 
     // "Daily" only when every report carries the count
     const reports = stream.days.length;
@@ -324,7 +337,12 @@
   function shareChart(stream) {
     const pts = stream.shareTrend;
     const head = h('p', { class: 'name' }, APRF.SHARE);
-    if (!pts.length) return h('figure', { class: 'chart', style: 'margin:0' }, head, h('p', { class: 'sub' }, 'No day has both an inbox and an unwanted count from every segment, so there is no share to show.'));
+    if (!pts.length) {
+      // Every day that has both counts had no mail, or no day has both from every segment
+      const why = stream.shareNoMail ? 'No inbox or unwanted mail on any day that has both counts, so there is no share to show.'
+        : 'No day has both an inbox and an unwanted count from every segment, so there is no share to show.';
+      return h('figure', { class: 'chart', style: 'margin:0' }, head, h('p', { class: 'sub' }, why));
+    }
     const oneDay = stream.first === stream.last;
     const span = Math.max(1, APRF.dayOffset(stream.first, stream.last));
     const W = 300; const H = 120; const L = 34; const R = 8; const T = 8; const B = 20;
@@ -338,7 +356,7 @@
     const latestDay = APRF.addDays(stream.first, lastX);
     const stopped = latestDay !== stream.last;
     const all = [Math.min(...pts.map((p) => p[1][0])), most];
-    svg.setAttribute('aria-label', 'Unwanted mail as a share of inbox plus unwanted, per day from ' + range(stream.first, stream.last) + '. ' + (stopped ? 'Last reported ' : 'Latest ') + APRF.shareText(last) + ' on ' + when(latestDay, true) + (pts.length > 1 ? '. Over all days, ' + APRF.shareText(all) + '.' : '.'));
+    svg.setAttribute('aria-label', 'Unwanted mail as a share of inbox plus unwanted, per day from ' + range(stream.first, stream.last) + '. ' + (stopped ? 'Last reported ' : 'Latest ') + APRF.shareText(last) + ' on ' + when(latestDay, true) + (pts.length > 1 ? '. Over all days, ' + APRF.shareText(all) + '.' : '.') + ' Use the arrow keys to read each day.');
     for (const v of [0, top / 2, top]) {
       svg.append(s('line', { class: 'grid', x1: L, x2: W - R, y1: y(v), y2: y(v) }));
       const label = s('text', { class: 'axis', x: L - 6, y: y(v) + 3, 'text-anchor': 'end' });
@@ -368,12 +386,16 @@
       text.textContent = label;
       svg.append(text);
     }
+    // Each day's share by tap or key, as the count charts have it; the dot sits mid-band.
+    // A report day with no share is a day whose counts do not give one.
+    const [tip, said] = readable(svg, stream, pts, { x, y: (p) => y((p[1][0] + p[1][1]) / 2), T, H, B, W, L, R, name: APRF.SHARE,
+      value: (p, day) => (p ? APRF.shareText(p[1]) : stream.byDay.has(day) ? 'no share' : 'no report') });
     const sub = 'Unwanted, of inbox plus unwanted' + (pts.length > 1 ? '. All days ' + APRF.shareText(all) : '');
     return h('figure', { class: 'chart', style: 'margin:0' },
       head,
       h('p', { class: 'latest' }, APRF.shareText(last), ' ', h('small', {}, (stopped ? 'last reported ' : 'on ') + when(latestDay))),
       h('p', { class: 'sub' }, sub),
-      svg);
+      svg, tip, said);
   }
 
   // ---- results ----
@@ -396,7 +418,7 @@
           st.weekList.map((c) => look(cap(c.name) + ' ran ' + c.way, ' over the 7 days to ' + when(c.day, true) + ' than the 7 days before: the median day was ' + c.to + ', against ' + c.from + '.')))
       // No changes is only steady when something was compared
       : st.notCompared ? h('ul', { class: 'changes' }, h('li', {}, h('span', { class: 'chip none' }, icon(ICON.none), 'Not checked'), h('span', {}, st.notCompared)))
-      : h('ul', { class: 'changes' }, h('li', {}, h('span', { class: 'chip ok' }, icon(ICON.ok), 'Steady'), h('span', {}, 'No big day-to-day moves in inbox, unwanted, or negative counts.')));
+      : h('ul', { class: 'changes' }, h('li', {}, h('span', { class: 'chip ok' }, icon(ICON.ok), 'Steady'), h('span', {}, st.allClear)));
     const table = h('table', {},
       h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Day'), h('th', { scope: 'col' }, 'Segment'), cols.map((c) => h('th', { scope: 'col' }, c)))),
       h('tbody', {}, st.rows.map((row) => row.segment === null

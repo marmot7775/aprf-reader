@@ -22,6 +22,8 @@ def _warning(w: str, times: int, where: str, detail: str) -> str:
 NO_COUNTS = "These reports carry no counts."
 # A count with no day to show: see Stream._series
 NO_WHOLE_DAY = "no day has it from every segment"
+# The unwanted share of a stream whose days with both counts had no mail (Stream.share_no_mail)
+NO_MAIL = "no inbox or unwanted mail"
 
 CAVEAT = (
     "Providers may round counts into buckets of a size they choose (Comcast's are steps of 100). "
@@ -78,7 +80,7 @@ def _day(row: Row) -> str:
 
 def _headers(s: Stream) -> list[str]:
     """Column names, with the unwanted share after the placement counts when there is one."""
-    cols = [k for _, k in s.columns]
+    cols = list(s.titles)
     if s.share_cols:
         cols.insert(s.share_at, SHARE)
     return cols
@@ -317,10 +319,13 @@ def to_terminal(loaded: Loaded, color: bool = True, width: int = 100, plain: boo
         lw, rw = max(len(x) for x in latest + ["latest"]), max(len(x) for x in ranges + ["range"])
         bw = max(10, min(60, width - (2 + nw + 2 + lw + 2 + rw + 2)))
         out.append(st.dim(f"  {'':<{nw}}  {'latest':>{lw}}  {'range':<{rw}}  trend"))
-        _trend = lambda t: (st.accent(_bars(t, bw, span + 1, bars)) if len(t) > 1 else st.dim("one day") if t
-                            else st.dim(NO_WHOLE_DAY))
-        for name, t, l, r in zip(names, trends, latest, ranges):
-            out.append(f"  {name:<{nw}}  {st.bold(f'{l:>{lw}}')}  {r:<{rw}}  {_trend(t)}")
+        _trend = lambda t, empty: (st.accent(_bars(t, bw, span + 1, bars)) if len(t) > 1 else st.dim("one day") if t
+                                   else st.dim(empty))
+        empties = [NO_WHOLE_DAY] * len(names)
+        if s.share_cols and s.share_no_mail:
+            empties[s.share_at] = NO_MAIL
+        for name, t, l, r, empty in zip(names, trends, latest, ranges, empties):
+            out.append(f"  {name:<{nw}}  {st.bold(f'{l:>{lw}}')}  {r:<{rw}}  {_trend(t, empty)}")
         out.append("")
         if s.changes or s.weeks:
             out.append(st.bold("  Changes worth a look"))
@@ -330,7 +335,9 @@ def to_terminal(loaded: Loaded, color: bool = True, width: int = 100, plain: boo
             # No changes because nothing could be compared is not an all-clear
             out += [st.dim(line) for line in _wrap(s.not_compared, width - 4, f"  {dot} ")]
         else:
-            out.append(f"  {st.good(tick)} " + st.dim("No big day-to-day moves in inbox, unwanted, or negative counts."))
+            wrapped = _wrap(s.all_clear, width - 4, "    ")
+            out.append(f"  {st.good(tick)} " + st.dim(wrapped[0].strip()))
+            out += [st.dim(line) for line in wrapped[1:]]
         for n in s.notes:
             out += _wrap(clean(n), width - 4, f"  {dot} ")
         out.append("")

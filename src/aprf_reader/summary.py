@@ -11,11 +11,20 @@ from math import gcd
 from .report import ENGAGEMENT_NAMES, PLACEMENT_NAMES, Report, name_order, uses_sdi
 
 
-# Counts where a jump up is bad news, or a drop is
-CHANGES = {"unwanted": "rise", "negative": "rise", "inbox": "fall"}
-# A move must be at least two of the stream's steps, and never needs to be more than 200:
-# Comcast counts in steps of 100. Section 6 leaves bucketing and bucket size to each provider.
+# Counts where a jump up is bad news, or a drop is, by part and name: section 6's inbox and
+# unwanted placement, and section 7's negative reactions. A placement category a provider names
+# "negative" is not a negative reaction, so the part is part of the key.
+CHANGES = {("classification", "unwanted"): "rise", ("engagement", "negative"): "rise",
+           ("classification", "inbox"): "fall"}
+# A move must be more than one of the part's steps, since a move of one bucket is rounding: with
+# upper-bound buckets of 10,000, 10,000 then 20,000 could be a move of one message. Section 6
+# leaves bucketing and bucket size to each provider. The least move for a part whose counts are
+# all zero, which has no step, and the most it can be for a part with a count given as a range:
+# the working group is still deciding the form of the lowest bucket, so a stream with one keeps
+# the rule the reader has had for those, two steps or 200, whichever is smaller.
 MIN_MOVE = 200
+# What a column's part is called in its title when a placement and an engagement count share a name
+PART_TITLES = {"classification": "placement", "engagement": "engagement"}
 # A slow move never doubles overnight. The last WEEK days are held against the WEEK before:
 # each needs WEEK_DAYS days that carry the count, and the median day must be half again as
 # high (or a third lower, for a count where a drop is the bad news) and move by min_move.
@@ -55,6 +64,16 @@ def _median(days: list[tuple[int, int]]) -> tuple[int, int]:
     the median can take; for plain counts it is one of them, a count the provider sent."""
     mid = (len(days) - 1) // 2
     return sorted(low for low, _ in days)[mid], sorted(high for _, high in days)[mid]
+
+
+def _either(names: list[str]) -> str:
+    """"inbox", "inbox or unwanted", "inbox, unwanted, or negative"."""
+    return " or ".join(names) if len(names) < 3 else ", ".join(names[:-1]) + ", or " + names[-1]
+
+
+def _both(names: list[str]) -> str:
+    """"inbox", "inbox and unwanted", "inbox, unwanted and negative"."""
+    return " and ".join(names) if len(names) < 3 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
 def share_text(share: tuple[int, int] | None) -> str:
@@ -117,6 +136,13 @@ class Stream:
                 + [("engagement", k) for k in self._names("engagement", ENGAGEMENT_NAMES)])
 
     @cached_property
+    def titles(self) -> list[str]:
+        """A title per column: its name, and the part it came from when a placement count and
+        an engagement count share the name, as "negative (placement)"."""
+        names = [k for _, k in self.columns]
+        return [f"{k} ({PART_TITLES[a]})" if names.count(k) > 1 else k for a, k in self.columns]
+
+    @cached_property
     def rows(self) -> list[Row]:
         """One row per segment per report day; one row per run of days with no report."""
         out: list[Row] = []
@@ -169,17 +195,30 @@ class Stream:
         """{day offset: the day's low} for the days of trend that came as a range."""
         return {x: v[0] for x, v in self._series(col) if v is not None and v[0] != v[1]}
 
-    @cached_property
-    def step(self) -> int:
-        """The step every count in the stream is a multiple of: 100 for Comcast's buckets,
-        1 for exact counts, 0 when every count is zero."""
-        return gcd(*(n for r in self.by_day.values() for s in r.segments
-                     for c in (s.classification, s.engagement) for n in c.values()))
+    def _step(self, part: str) -> int:
+        return gcd(*(n for r in self.by_day.values() for s in r.segments for n in getattr(s, part).values()))
 
     @cached_property
-    def min_move(self) -> int:
-        """A move of one step is rounding, so a change must be two steps, up to 200."""
-        return min(MIN_MOVE, 2 * self.step) if self.step else MIN_MOVE
+    def step(self) -> int:
+        """The step every placement count in the stream is a multiple of: 100 for Comcast's
+        buckets, 1 for exact counts, 0 when every placement count is zero. Engagement counts are
+        bucketed "similar to" placement (section 7), not with the same bucket size, so they do
+        not narrow it: that is engagement_step."""
+        return self._step("classification")
+
+    @cached_property
+    def engagement_step(self) -> int:
+        """The step every engagement count in the stream is a multiple of, as step is for placement."""
+        return self._step("engagement")
+
+    def min_move(self, part: str) -> int:
+        """A move of one step is rounding, so a change must be two of the part's steps; at
+        most 200 where the part has a count given as a range (MIN_MOVE)."""
+        step = self.step if part == "classification" else self.engagement_step
+        if not step:
+            return MIN_MOVE
+        ranged = any(s.low[part] for r in self.by_day.values() for s in r.segments)
+        return min(MIN_MOVE, 2 * step) if ranged else 2 * step
 
     @cached_property
     def share_cols(self) -> tuple[int, int] | None:
@@ -229,37 +268,77 @@ class Stream:
         return None if i is None or u is None else self.share([u], [i])
 
     @cached_property
-    def share_series(self) -> list[tuple[int, tuple[int, int] | None]]:
-        """(day offset from first, the day's share) for each report day; None for a day
-        without a whole inbox count or a whole unwanted count (_day_values)."""
+    def _share_counts(self) -> list[tuple[int, tuple[list, list] | None]]:
+        """(day offset from first, (inbox, unwanted) as each segment's bounds) for each report
+        day; None for a day without a whole inbox count or a whole unwanted count
+        (_day_values), and for a day when a segment carries one of the two and not the other:
+        its other count is unknown, not zero, so the day's share cannot be known either."""
         if self.share_cols is None:
             return []
         inbox, unwanted = (self._day_values(c) for c in self.share_cols)
         each = lambda counts: [self.bounds(n, low) for n, low in counts]
-        return [(x, None if i is None or u is None else self.share(each(u), each(i)))
-                for (x, i), (_, u) in zip(inbox, unwanted)]
+        out = []
+        for r, (x, i), (_, u) in zip((r for _, r in sorted(self.by_day.items())), inbox, unwanted):
+            lopsided = any(("inbox" in s.classification) != ("unwanted" in s.classification) for s in r.segments)
+            out.append((x, None if i is None or u is None or lopsided else (each(i), each(u))))
+        return out
+
+    @cached_property
+    def share_series(self) -> list[tuple[int, tuple[int, int] | None]]:
+        """(day offset from first, the day's share) for each report day; None for a day whose
+        counts do not give one (_share_counts), or with no inbox or unwanted mail at all."""
+        return [(x, None if c is None else self.share(c[1], c[0])) for x, c in self._share_counts]
+
+    @cached_property
+    def share_no_mail(self) -> bool:
+        """Whether the stream has no share only because every day that carries both counts
+        has none of either: no mail, rather than counts missing."""
+        return not self.share_trend and any(c is not None for _, c in self._share_counts)
 
     @cached_property
     def share_trend(self) -> list[tuple[int, tuple[int, int]]]:
         """The share series without the days that have none."""
         return [(x, v) for x, v in self.share_series if v is not None]
 
-    def _moved(self, rule: str, old: tuple[int, int], new: tuple[int, int], by: tuple[int, int]) -> bool | None:
+    def _moved(self, rule: str, old: tuple[int, int], new: tuple[int, int], by: tuple[int, int],
+               least: int) -> bool | None:
         """Whether a count moved the way its rule watches for, up for "rise" and down for
         "fall", from old to new, each a (low, high): the greater at least `by` times the
-        lesser, and min_move more, since a move of one bucket is rounding. A count given as a
+        lesser, and `least` more (min_move), since a move of one bucket is rounding. A count given as a
         range can stand for anything in it, so this is True only when the two are that far
         apart at their nearest ends, False when they are not even at their farthest, and None
         when a range leaves it open. Two plain counts never leave it open."""
         lesser, greater = (old, new) if rule == "rise" else (new, old)
         times, over = by
 
-        def apart(least: int, most: int) -> bool:
-            return over * most >= times * least and most - least >= self.min_move
+        def apart(lesser_bound: int, most: int) -> bool:
+            return over * most >= times * lesser_bound and most - lesser_bound >= least
 
         if apart(lesser[1], greater[0]):
             return True
         return None if apart(lesser[0], greater[1]) else False
+
+    def _watched(self) -> list[tuple[int, str, int]]:
+        """(column, rule, the part's least move) for each column a change rule watches."""
+        return [(col, CHANGES[c], self.min_move(c[0])) for col, c in enumerate(self.columns) if c in CHANGES]
+
+    @cached_property
+    def _settled(self) -> dict[int, bool | None]:
+        """For each watched column: True when two reports in a row settle whether it moved
+        (_moved), False when two in a row carry it but a range leaves every pair open, None
+        when no two reports in a row carry it."""
+        out: dict[int, bool | None] = {}
+        for col, rule, least in self._watched():
+            pts = self._series(col)
+            out[col] = None
+            for (_, old), (_, new) in zip(pts, pts[1:]):
+                if old is None or new is None:
+                    continue
+                if self._moved(rule, old, new, DAY_MOVE, least) is not None:
+                    out[col] = True
+                    break
+                out[col] = False
+        return out
 
     @cached_property
     def not_compared(self) -> str | None:
@@ -268,18 +347,26 @@ class Stream:
         their counts settle whether there was a move (_moved)."""
         if len(self.by_day) < 2:
             return ONE_REPORT
-        reason = NOTHING_COMPARED
-        for col, (_, k) in enumerate(self.columns):
-            if k not in CHANGES:
-                continue
-            pts = self._series(col)
-            for (_, old), (_, new) in zip(pts, pts[1:]):
-                if old is None or new is None:
-                    continue
-                if self._moved(CHANGES[k], old, new, DAY_MOVE) is not None:
-                    return None
-                reason = RANGE_TOO_WIDE
-        return reason
+        done = set(self._settled.values())
+        return None if True in done else RANGE_TOO_WIDE if False in done else NOTHING_COMPARED
+
+    @cached_property
+    def compared(self) -> list[str]:
+        """The titles of the watched counts two reports in a row settled, in column order."""
+        return [self.titles[col] for col, v in self._settled.items() if v]
+
+    @cached_property
+    def all_clear(self) -> str:
+        """The line for a stream with no changes where something was compared. It names only
+        the counts that were compared, and the watched counts that were not, with why."""
+        wide = [self.titles[col] for col, v in self._settled.items() if v is False]
+        unpaired = [self.titles[col] for col, v in self._settled.items() if v is None]
+        text = f"No big day-to-day moves in {_either(self.compared)} counts."
+        if wide:
+            text += f" Not compared: {_both(wide)}, where a range is too wide to show a move or to rule one out."
+        if unpaired:
+            text += f" Not compared: {_both(unpaired)}, which no two reports in a row carry."
+        return text
 
     @cached_property
     def changes(self) -> list[str]:
@@ -290,18 +377,15 @@ class Stream:
     def change_list(self) -> list[tuple[date, str]]:
         """(the later day, the change as text), in day order."""
         out = []
-        for col, (_, k) in enumerate(self.columns):
-            rule = CHANGES.get(k)
-            if rule is None:
-                continue
+        for col, rule, least in self._watched():
             pts = self._series(col)
             for (x0, old), (x1, new) in zip(pts, pts[1:]):
                 # Nothing is computed across a day that does not carry the count
-                if old is None or new is None or not self._moved(rule, old, new, DAY_MOVE):
+                if old is None or new is None or not self._moved(rule, old, new, DAY_MOVE, least):
                     continue
                 verb = "rose" if rule == "rise" else "fell"
                 d0, d1 = self.first + timedelta(x0), self.first + timedelta(x1)
-                out.append((d1, f"{k} {verb} from {span_text(old)} on {d0} to {span_text(new)} on {d1}."))
+                out.append((d1, f"{self.titles[col]} {verb} from {span_text(old)} on {d0} to {span_text(new)} on {d1}."))
         return sorted(out, key=lambda c: c[0])
 
     @cached_property
@@ -311,20 +395,17 @@ class Stream:
         carry it."""
         out = []
         end = (self.last - self.first).days
-        for col, (_, k) in enumerate(self.columns):
-            rule = CHANGES.get(k)
-            if rule is None:
-                continue
+        for col, rule, least in self._watched():
             pts = [(x, v) for x, v in self._series(col) if v is not None]
             late = [v for x, v in pts if end - WEEK < x <= end]
             early = [v for x, v in pts if end - 2 * WEEK < x <= end - WEEK]
             if min(len(late), len(early)) < WEEK_DAYS:
                 continue
             new, old = _median(late), _median(early)
-            if not self._moved(rule, old, new, WEEK_MOVE):
+            if not self._moved(rule, old, new, WEEK_MOVE, least):
                 continue
             way = "higher" if rule == "rise" else "lower"
-            out.append(f"{k} ran {way} over the {WEEK} days to {self.last} than the {WEEK} days before: "
+            out.append(f"{self.titles[col]} ran {way} over the {WEEK} days to {self.last} than the {WEEK} days before: "
                        f"the median day was {span_text(new)}, against {span_text(old)}.")
         return out
 
@@ -402,15 +483,16 @@ def to_dict(loaded) -> dict:
         "streams": [{
             "source": s.source, "domain": s.domain, "domain_key": s.domain_key, "selector": s.selector,
             "first": str(s.first), "last": str(s.last), "missing_days": s.missing,
-            "columns": [k for _, k in s.columns],
+            "columns": s.titles,
             "days": [{"day": str(d), "version": r.version, "segments": [
                 {"segment": list(seg.path), "classification": seg.classification, "engagement": seg.engagement,
                  "low": seg.low}
                 for seg in r.segments]} for d, r in sorted(s.by_day.items())],
-            "step": s.step,
+            "step": s.step, "engagement_step": s.engagement_step,
             "unwanted_share": [{"day": str(s.first + timedelta(x)), "low": lo / 10, "high": hi / 10}
                                for x, (lo, hi) in s.share_trend],
-            "changes": s.changes, "week_on_week": s.weeks, "not_compared": s.not_compared, "notes": s.notes,
+            "changes": s.changes, "week_on_week": s.weeks, "not_compared": s.not_compared,
+            "compared": s.compared, "notes": s.notes,
         } for s in streams(reports)],
         "skipped": [{"where": w, "reason": r} for w, r in skipped],
         "warnings": [{"warning": w, "times": n, "first": where, "detail": d} for w, n, where, d in grouped(loaded.warnings)],

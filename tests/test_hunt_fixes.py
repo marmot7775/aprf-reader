@@ -103,7 +103,7 @@ def test_a_collapse_in_ten_wide_buckets_is_a_change(tmp_path):
     p = put(tmp_path / "r.json", [rep(0, [{"classification": {"inbox": 150}}]), rep(1, [{"classification": {"inbox": 10}}])])
     loaded = load([p])
     (s,) = streams(loaded.reports)
-    assert s.step == 10 and s.min_move == 20
+    assert s.step == 10 and s.min_move("classification") == 20
     assert s.changes == ["inbox fell from 150 on 2026-10-01 to 10 on 2026-10-02."]
     assert ALL_CLEAR not in to_terminal(loaded, color=False)
     check([p])
@@ -114,7 +114,7 @@ def test_one_step_of_100_is_still_rounding(tmp_path):
     p = put(tmp_path / "r.json", [rep(0, [{"classification": {"inbox": 200}}]), rep(1, [{"classification": {"inbox": 100}}]),
                                   rep(2, [{"classification": {"inbox": 300}}]), rep(3, [{"classification": {"inbox": 100}}])])
     (s,) = streams(load([p]).reports)
-    assert s.min_move == 200
+    assert s.min_move("classification") == 200
     assert s.changes == ["inbox fell from 300 on 2026-10-03 to 100 on 2026-10-04."]
     check([p])
 
