@@ -197,8 +197,62 @@ test('a destination under the signing domain, or above it, needs no agreement', 
 test('two names under one parent: the page does not decide whether they are one organization', async () => {
   const { r, said } = await run({ '_aprf._domainkey.mail.example.org': ['v=APRFv1; rua=mailto:in@reports.example.org'] }, 'mail.example.org', 'sel1');
   assert.equal(r.destinations[0].related, true);
+  // Without agreement it is something to look at: the page cannot tell one organization from two
+  assert.equal(said.state, 'look');
+  assert.match(texts(said), /in@reports\.example\.org is outside mail\.example\.org\. The two share a parent name and may be one organization, but the page cannot tell: under a public suffix such as co\.uk they are not\. A provider that does not count them as one looks for a record where reports\.example\.org publishes a TXT record named sel1\.mail\.example\.org\._aprf\.reports\.example\.org with the value v=APRFv1 \(section 9\)\. None was found\./);
+});
+
+test('two names under a public suffix such as co.uk are not called in order without agreement', async () => {
+  const { said } = await run({ '_aprf._domainkey.shop.co.uk': ['v=APRFv1; rua=mailto:reports@stranger.co.uk'] }, 'shop.co.uk', 'sel1');
+  assert.equal(said.state, 'look');
+  assert.match(said.headline, /with something to look at/);
+});
+
+test('only the record a provider uses for this mail has its destinations checked (sections 4 and 9)', async () => {
+  const zone = {
+    'sel1._aprf._domainkey.example.org': ['v=APRFv1; rua=mailto:reports@example.org'],
+    '_aprf._domainkey.example.org': ['v=APRFv1; rua=mailto:x@other.example.net'],
+  };
+  const { r, said, asked } = await run(zone, 'example.org', 'sel1');
+  assert.equal(r.applies.kind, 'selector');
+  assert.deepEqual(r.destinations, []);
+  assert.ok(!asked.some((a) => a.name.endsWith('._aprf.other.example.net')));
   assert.equal(said.state, 'ok');
-  assert.match(texts(said), /in@reports\.example\.org is outside mail\.example\.org but under the same parent name\. A provider that does not count the two as one organization looks for a record where reports\.example\.org publishes a TXT record named sel1\.mail\.example\.org\._aprf\.reports\.example\.org with the value v=APRFv1 \(section 9\)\. None was found\./);
+  assert.doesNotMatch(texts(said), /other\.example\.net has not agreed/);
+  // No selector: the wildcard wins for every selector, so the bare record's destination is not checked
+  const wild = await run({ '*._aprf._domainkey.example.org': ['v=APRFv1; rua=mailto:reports@example.org'],
+    '_aprf._domainkey.example.org': ['v=APRFv1; rua=mailto:x@other.example.net'] }, 'example.org');
+  assert.deepEqual(wild.r.destinations, []);
+  assert.equal(wild.said.state, 'ok');
+  // An ignored record that wins leaves the draft open on falling back, so the wider record's
+  // destinations are still checked
+  const fallback = await run({ 'sel1._aprf._domainkey.example.org': ['v=APRFv2; rua=mailto:reports@example.org'],
+    '_aprf._domainkey.example.org': ['v=APRFv1; rua=mailto:x@other.example.net'] }, 'example.org', 'sel1');
+  assert.equal(fallback.r.destinations.length, 1);
+});
+
+test('a section 9 record with more than v=APRFv1 is not counted as agreement', async () => {
+  const rec = { '_aprf._domainkey.example.org': ['v=APRFv1; rua=mailto:r@vendor.example.net'] };
+  const { r, said } = await run(Object.assign({ 'sel1.example.org._aprf.vendor.example.net': ['v=APRFv1; rua=mailto:someone@elsewhere.example'] }, rec), 'example.org', 'sel1');
+  assert.equal(r.destinations[0].authorized, false);
+  assert.equal(said.state, 'look');
+  assert.doesNotMatch(texts(said), /has agreed/);
+  assert.match(texts(said), /vendor\.example\.net publishes v=APRFv1; rua=mailto:someone@elsewhere\.example at sel1\.example\.org\._aprf\.vendor\.example\.net\. Section 9 says the value MUST be "v=APRFv1;" or "v=APRFv1", so a provider may not count this as agreement\./);
+  // Space around the parts is still the value
+  const spaced = await run(Object.assign({ 'sel1.example.org._aprf.vendor.example.net': [' v=APRFv1 ; '] }, rec), 'example.org', 'sel1');
+  assert.equal(spaced.r.destinations[0].authorized, true);
+});
+
+test('a part given twice is something to look at, and every rua is checked under section 9', async () => {
+  const { r, said } = await run({ '_aprf._domainkey.example.org': ['v=APRFv1; rua=mailto:a@example.org; rua=mailto:b@other.example.net'] }, 'example.org', 'sel1');
+  assert.equal(said.state, 'look');
+  assert.match(texts(said), /The record gives rua more than once\. The draft does not say which one a provider reads, or whether it reads them all\. Publish one rua with every address, each with its own mailto: and separated by commas \(section 4\.1\)\./);
+  assert.deepEqual(r.destinations.map((d) => d.address), ['b@other.example.net']);
+  for (const record of ['v=APRFv1; v=APRFv2; rua=mailto:a@example.org', 'v=APRFv1; rua=mailto:a@example.org; sdi=H,^; sdi=X,^']) {
+    const twice = await run({ '_aprf._domainkey.example.org': [record] }, 'example.org');
+    assert.equal(twice.said.state, 'look', record);
+    assert.match(texts(twice.said), /The record gives (v|sdi) more than once\. The draft does not say which one a provider reads\. Publish it once\./, record);
+  }
 });
 
 test('at most four destinations on other domains are looked up, and the rest are counted', async () => {

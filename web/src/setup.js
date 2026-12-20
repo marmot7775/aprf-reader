@@ -75,15 +75,26 @@
     }
   }
 
-  function tags(txt) {
-    const out = {};
+  // Every key=value part of a record, in order, keys in lower case
+  function parts(txt) {
+    const out = [];
     for (const part of String(txt).split(';')) {
       const at = part.indexOf('=');
-      if (at < 0) continue;
-      const key = part.slice(0, at).trim().toLowerCase();
-      if (!(key in out)) out[key] = part.slice(at + 1).trim();
+      if (at >= 0) out.push([part.slice(0, at).trim().toLowerCase(), part.slice(at + 1).trim()]);
     }
     return out;
+  }
+  // The first value of each key. A key given twice keeps its first value here; repeats()
+  // names it, since the draft does not say which one a provider reads.
+  function tags(txt) {
+    const out = {};
+    for (const [key, value] of parts(txt)) if (!(key in out)) out[key] = value;
+    return out;
+  }
+  // The keys a record gives more than once, in the order first seen
+  function repeats(txt) {
+    const keys = parts(txt).map(([k]) => k);
+    return keys.filter((k, i) => keys.indexOf(k) === i && keys.indexOf(k, i + 1) > i);
   }
 
   // Whether a TXT answer is meant as an APRF record. A wildcard higher up the
@@ -106,10 +117,10 @@
   // Section 4.1 applied to one record: { record, valid, reason, rua, bad, sdi, sdiOk }.
   // reason is 'v' or 'rua' when a provider must ignore the record. bad lists
   // the rua items that are not mailto: and an address.
-  function parseRecord(txt) {
-    const t = tags(txt);
+  // The addresses in one rua value, and the items that are not mailto: and an address
+  function addresses(value) {
     const rua = []; const bad = [];
-    for (const raw of (t.rua || '').split(',')) {
+    for (const raw of value.split(',')) {
       const item = raw.trim();
       if (!item) continue;
       const address = item.slice(0, 7).toLowerCase() === 'mailto:' ? item.slice(7).trim() : '';
@@ -117,10 +128,24 @@
       if (at > 0 && !/[\s<>]/.test(address) && NAME_OK.test(address.slice(at + 1).toLowerCase().replace(/\.$/, ''))) rua.push(address);
       else bad.push(item);
     }
+    return { rua, bad };
+  }
+
+  // Section 4.1 applied to one record. repeated lists the parts given more than once, and
+  // ruaAll every address in every rua part, for the section 9 check: the draft does not say
+  // which rua a provider reads when there are two.
+  function parseRecord(txt) {
+    const t = tags(txt);
+    const { rua, bad } = addresses(t.rua || '');
+    const ruaAll = [...new Set(parts(txt).filter(([k]) => k === 'rua').flatMap(([, v]) => addresses(v).rua))];
     const reason = t.v !== 'APRFv1' ? 'v' : !rua.length ? 'rua' : '';
     const sdi = t.sdi || '';
-    return { record: txt, valid: !reason, reason, v: 'v' in t ? t.v : null, rua, bad, sdi, sdiOk: !sdi || sdiOk(sdi) };
+    return { record: txt, valid: !reason, reason, v: 'v' in t ? t.v : null, rua, ruaAll, bad, sdi, sdiOk: !sdi || sdiOk(sdi), repeated: repeats(txt) };
   }
+
+  // Section 9: "the value MUST be "v=APRFv1;" or "v=APRFv1"". Space around the parts is allowed.
+  const AGREES = ['v=APRFv1;', 'v=APRFv1'];
+  const agrees = (txt) => AGREES.includes(String(txt).replace(/\s+/g, ''));
 
   const under = (a, b) => a === b || a.endsWith('.' + b);
 
@@ -165,11 +190,14 @@
     out.applies = out.records[0] || null;
 
     // Section 9: a destination not aligned with the signing domain is asked
-    // whether it agrees, at <selector>.<DKIM domain>._aprf.<its domain>.
+    // whether it agrees, at <selector>.<DKIM domain>._aprf.<its domain>. Only the
+    // record a provider uses for this mail counts (section 4): the one that
+    // applies, or when that must be ignored, the next one in order, since the
+    // draft leaves open whether a provider falls back to it.
     const seen = new Set();
-    for (const rec of out.records) {
-      if (!rec.valid) continue;
-      for (const address of rec.rua) {
+    const used = out.applies && out.applies.valid ? out.applies : out.records.find((x) => x.valid);
+    for (const rec of used ? [used] : []) {
+      for (const address of rec.ruaAll) {
         const host = address.slice(address.lastIndexOf('@') + 1).toLowerCase().replace(/\.$/, '');
         if (under(host, domain) || under(domain, host) || seen.has(host)) continue;
         seen.add(host);
@@ -183,7 +211,11 @@
     out.destinations = out.destinations.slice(0, DESTINATION_CAP);
     await Promise.all(out.destinations.map(async (dest) => {
       const a = await lookup(dest.query, fetchFn, timeoutMs);
-      if (!a.failed) dest.authorized = a.records.some((r) => tags(r).v === 'APRFv1');
+      if (a.failed) return;
+      dest.authorized = a.records.some(agrees);
+      // A record there that starts as agreement but holds more is not the value section 9 asks for
+      const near = a.records.find((r) => !agrees(r) && tags(r).v === 'APRFv1');
+      if (!dest.authorized && near !== undefined) dest.inexact = near;
     }));
     return out;
   }
@@ -242,6 +274,12 @@
         say('look', rec.count + ' APRF records are published at ' + rec.name + '. The draft does not say which one a provider reads. Publish one.');
         if (rec === top) worse();
       }
+      for (const key of rec.repeated) {
+        say('look', key === 'rua'
+          ? 'The record gives rua more than once. The draft does not say which one a provider reads, or whether it reads them all. Publish one rua with every address, each with its own mailto: and separated by commas (section 4.1).'
+          : 'The record gives ' + key + ' more than once. The draft does not say which one a provider reads. Publish it once.');
+        if (rec === top) worse();
+      }
       if (!rec.sdiOk) {
         say('look', 'The sdi part ' + quote(rec.sdi) + ' is not a header name, a comma and one separator character other than ; = or a comma. A provider ignores it, so reports are not split into segments (section 4.3).');
         if (rec === top) worse();
@@ -262,7 +300,10 @@
       const need = d.domain + ' publishes a TXT record named ' + d.name + ' with the value v=APRFv1';
       if (d.authorized) say('ok', d.domain + ' has agreed to receive reports for ' + r.domain + ' (section 9).');
       else if (d.authorized === null) { say('none', 'Whether ' + d.domain + ' has agreed to receive these reports could not be looked up. It agrees when ' + need + ' (section 9).'); }
-      else if (d.related) say('none', d.address + ' is outside ' + r.domain + ' but under the same parent name. A provider that does not count the two as one organization looks for a record where ' + need + ' (section 9). None was found' + (r.selector ? '.' : ' for every selector.'));
+      else if (d.inexact !== undefined) { say('look', d.domain + ' publishes ' + d.inexact + ' at ' + d.name + '. Section 9 says the value MUST be "v=APRFv1;" or "v=APRFv1", so a provider may not count this as agreement.'); worse(); }
+      // Two names under one parent may be one organization, or two under a public suffix such
+      // as co.uk; without the public suffix list the page cannot tell, so it does not call it in order
+      else if (d.related) { say('look', d.address + ' is outside ' + r.domain + '. The two share a parent name and may be one organization, but the page cannot tell: under a public suffix such as co.uk they are not. A provider that does not count them as one looks for a record where ' + need + ' (section 9). None was found' + (r.selector ? '.' : ' for every selector.')); worse(); if (!r.selector) unseen = ', on your domain or on the destination\'s'; }
       else if (r.selector) { say('look', d.address + ' is on another domain, and ' + d.domain + ' has not agreed to receive these reports. A provider should check before it sends there. It agrees when ' + need + ' (section 9).'); worse(); }
       else { say('look', d.address + ' is on another domain, and no record was found where ' + d.domain + ' agrees to reports for every selector. It agrees when ' + need + ' (section 9).'); worse(); unseen = ', on your domain or on the destination\'s'; }
     }
@@ -277,7 +318,7 @@
     return { state, code: CODE[state], word: WORD[state], headline, lines, records: r.records.map((x) => ({ name: x.name, record: x.record })) };
   }
 
-  const APRFSetup = { DRAFT, DOH, UI, parseInput, txtJoin, lookup, tags, candidate, parseRecord, check, describe };
+  const APRFSetup = { DRAFT, DOH, UI, parseInput, txtJoin, lookup, tags, repeats, candidate, parseRecord, check, describe };
   root.APRFSetup = APRFSetup;
   if (typeof module !== 'undefined' && module.exports) module.exports = APRFSetup;
 })(typeof window !== 'undefined' ? window : globalThis);
