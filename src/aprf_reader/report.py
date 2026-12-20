@@ -361,6 +361,41 @@ def _warnings(h: dict, segments: tuple[Segment, ...]) -> tuple[tuple[str, str], 
         if k not in ENGAGEMENT_NAMES:
             out.append((f"engagement key {json.dumps(k, ensure_ascii=False)} is not positive, neutral or "
                         "negative (section 5.2.2); read as given", ""))
+    return tuple(out) + _body_warnings(h, segments)
+
+
+# Section 5.3: with no SDI the report is flat, "just one stanza"; with one, each segment once
+DUPLICATE_SEGMENT = "the same segment appears more than once in one report (section 5.3); their counts were summed"
+# Section 4.3.1: "If any of the segments are observed to be NULL, at any location, that MUST render
+# the SDI invalid, and it should be ignored."
+EMPTY_PART = "segment has an empty part, which section 4.3.1 says makes the SDI invalid; read as given"
+# Section 5.2.1: sdi_used is N/A when the generator does not use the sdi, N/F when there is none
+SEGMENTS_NO_SDI = "segments in the body, though sdi_used says no SDI was used (sections 5.2.1 and 5.3); read as given"
+FLAT_WITH_SDI = "sdi_used names an SDI, but the body is not split into segments (sections 5.2.1 and 5.3); read as given"
+
+
+def segment_name(path: tuple[str, ...]) -> str:
+    """A segment as the tables write it: its parts with " / ", or "all mail" for a flat one."""
+    return " / ".join(p or "(blank)" for p in path) or "all mail"
+
+
+def _body_warnings(h: dict, segments: tuple[Segment, ...]) -> tuple[tuple[str, str], ...]:
+    out = []
+    seen: set[tuple[str, ...]] = set()
+    for s in segments:
+        if s.path in seen:
+            out.append((DUPLICATE_SEGMENT, segment_name(s.path)))
+            break
+        seen.add(s.path)
+    out += [(EMPTY_PART, f"body[{i}]") for i, s in enumerate(segments) if "" in s.path]
+    if "sdi_used" in h and segments:
+        # Only a well-formed value names an SDI; any other has its own warning
+        named = isinstance(h["sdi_used"], str) and SDI_FORMAT.fullmatch(h["sdi_used"]) is not None
+        split = any(s.path for s in segments)
+        if split and not named:
+            out.append((SEGMENTS_NO_SDI, ""))
+        elif named and not split:
+            out.append((FLAT_WITH_SDI, ""))
     return tuple(out)
 
 

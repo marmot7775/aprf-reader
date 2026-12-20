@@ -249,7 +249,7 @@ def test_a_failed_html_write_still_prints_the_summary(tmp_path, capsys, monkeypa
 
 def test_chart_values_by_tap_and_screen_reader():
     src = (ROOT / "web/ui/app.js").read_text()
-    chart = src[src.index("function chart("):src.index("// ---- results ----")]
+    chart = src[src.index("function readable("):src.index("// ---- results ----")]
     # A tap shows the day: a press, not only a move, and a touch leaving does not hide it
     assert re.search(r"addEventListener\('pointerdown', \(e\) => show\(nearest\(e\.clientX\), true\)\)", chart)
     assert "e.pointerType !== 'touch'" in chart

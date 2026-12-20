@@ -220,6 +220,9 @@ the draft. On the web page, Copy for a draft review copies them as text.
 | A name or subject with `!` or nothing in place of the selector, as a note in -01 proposed and -02 dropped | 8 |
 | A name or subject that stands in for the whole of a rolled-up domain | 8 is silent |
 | A segment with more than four parts | 4.3 |
+| A segment with an empty part, which makes the SDI invalid | 4.3.1 |
+| The same segment more than once in one report, such as two flat stanzas (their counts are summed) | 5.3 |
+| Segments in the body under an `sdi_used` of N/A or N/F, or a flat body under a named SDI | 5.2.1, 5.3 |
 | A count given as a bucket string such as `0-1000` (read as that range, 0 to 1,000) | 6 |
 | The same day twice from one provider | 8.2 |
 

@@ -314,6 +314,34 @@
     for (const k of keys('engagement')) {
       if (!ENGAGEMENT_NAMES.includes(k)) out.push(['engagement key ' + JSON.stringify(k) + ' is not positive, neutral or negative (section 5.2.2); read as given', '']);
     }
+    return out.concat(bodyWarnings(h, segments));
+  }
+
+  // The body against the draft and against its own header (report.py _body_warnings): the same
+  // segment twice (section 5.3), an empty part (4.3.1), and sdi_used that disagrees with the
+  // body (5.2.1 and 5.3)
+  const DUPLICATE_SEGMENT = 'the same segment appears more than once in one report (section 5.3); their counts were summed';
+  const EMPTY_PART = 'segment has an empty part, which section 4.3.1 says makes the SDI invalid; read as given';
+  const SEGMENTS_NO_SDI = 'segments in the body, though sdi_used says no SDI was used (sections 5.2.1 and 5.3); read as given';
+  const FLAT_WITH_SDI = 'sdi_used names an SDI, but the body is not split into segments (sections 5.2.1 and 5.3); read as given';
+  // A segment as the tables write it: its parts with " / ", or "all mail" for a flat one
+  const segmentName = (path) => path.map((p) => p || '(blank)').join(' / ') || 'all mail';
+  function bodyWarnings(h, segments) {
+    const out = [];
+    const seen = new Set();
+    for (const g of segments) {
+      const k = JSON.stringify(g.path);
+      if (seen.has(k)) { out.push([DUPLICATE_SEGMENT, segmentName(g.path)]); break; }
+      seen.add(k);
+    }
+    segments.forEach((g, i) => { if (g.path.includes('')) out.push([EMPTY_PART, 'body[' + i + ']']); });
+    if ('sdi_used' in h && segments.length) {
+      // Only a well-formed value names an SDI; any other has its own warning
+      const named = typeof h.sdi_used === 'string' && SDI_FORMAT.test(h.sdi_used);
+      const split = segments.some((g) => g.path.length);
+      if (split && !named) out.push([SEGMENTS_NO_SDI, '']);
+      else if (named && !split) out.push([FLAT_WITH_SDI, '']);
+    }
     return out;
   }
 
@@ -1051,7 +1079,7 @@
       // A report with no segments is a day the provider reported, with nothing to count
       if (!segments.length) s.rows.push({ day: d, until: d, segment: NO_COUNTS_ROW, values: s.columns.map(() => null), low: s.columns.map(() => null) });
       for (const seg of segments) {
-        s.rows.push({ day: d, until: d, segment: seg.path.map((p) => p || '(blank)').join(' / ') || 'all mail',
+        s.rows.push({ day: d, until: d, segment: segmentName(seg.path),
           values: s.columns.map(([a, k]) => own(seg[a], k)), low: s.columns.map(([a, k]) => own(seg.low[a], k)) });
       }
       prev = d;

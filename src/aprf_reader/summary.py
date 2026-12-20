@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from functools import cached_property
 from math import gcd
 
-from .report import ENGAGEMENT_NAMES, PLACEMENT_NAMES, Report, name_order, uses_sdi
+from .report import ENGAGEMENT_NAMES, PLACEMENT_NAMES, Report, name_order, segment_name, uses_sdi
 
 
 # Counts where a jump up is bad news, or a drop is, by part and name: section 6's inbox and
@@ -158,7 +158,7 @@ class Stream:
             for s in segments:
                 vals = tuple(getattr(s, a).get(k) for a, k in self.columns)
                 lows = tuple(s.low[a].get(k) for a, k in self.columns)
-                out.append(Row(d, d, " / ".join(p or "(blank)" for p in s.path) or "all mail", vals, lows))
+                out.append(Row(d, d, segment_name(s.path), vals, lows))
             prev = d
         return out
 
