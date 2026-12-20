@@ -17,8 +17,9 @@ Two ways to use it, with the same results:
 
 ## What APRF is
 
-APRF is a proposed standard for a daily report from a mailbox provider about the
-mail you signed with DKIM. It is an IETF working group draft,
+APRF is a format for a daily report from a mailbox provider about the mail you
+signed with DKIM. It is an Internet-Draft, a work in progress on the standards
+track:
 [draft-ietf-mailmaint-aprf](https://datatracker.ietf.org/doc/draft-ietf-mailmaint-aprf/),
 adopted by the Mail Maintenance (MAILMAINT) working group in October 2026. Reports
 arrive by email as small JSON files, one per day per signing domain and selector.
@@ -50,13 +51,19 @@ the changes worth a look. A count the latest report does not carry is shown
 with the day it was last reported. Piped, or written to a file with `--md PATH`,
 the output is Markdown with the full daily tables. `--json` prints the summary
 as data; with `--md PATH` as well, the JSON is printed and the Markdown is
-still written to the file. `--json` and `--markdown` both print, so give one.
+still written to the file, and the same goes for `--markdown`. `--json` and
+`--markdown` both print, so give one. `--since`, `--folder`, `--all-mail` and
+`--user` go with `--imap`, and are refused without it.
 Where standard output is not UTF-8, as when output is piped on Windows, a
 character it cannot hold is written as an escape such as `\u30e1`, and the
 terminal overview draws its marks in plain ASCII.
 
 Point it at report files (`.json`, `.json.gz`), saved report emails (`.eml`),
-mailbox exports (`.mbox`), `.zip` files of any of those, or folders of them. `-` reads one pasted report or report email from stdin. The easiest way to collect reports
+mailbox exports (`.mbox`), `.zip` files of any of those, or folders of them. A
+mailbox export inside a zip is read too: Google Takeout's
+`Takeout/Mail/<label>.mbox`, or Apple Mail's `Name.mbox/mbox` zipped with
+Compress. A zip inside a zip is not; unzip it first. An Outlook `.msg` file is
+not read either: save the message as `.eml`, or save the report attachment. `-` reads one pasted report or report email from stdin. The easiest way to collect reports
 is a mail filter that moves them into one folder, then an export of that folder:
 Gmail through [Google Takeout](https://takeout.google.com/) (pick Mail and the
 label), Thunderbird with the ImportExportTools NG add-on, or Apple Mail's
@@ -82,10 +89,14 @@ Each stream (provider, signing domain, selector) gets a table with one row per
 day and segment, a trend line per count, and a row for each day with no report.
 A change worth a look is a day when unwanted mail or negative reactions at
 least doubled, or inbox mail fell by half, against the report before, and the
-count moved by at least two of the stream's steps, or by 200, whichever is
-smaller. The step is the largest number every count in the stream is a
-multiple of: 100 for Comcast, 1 for a provider that sends exact counts. A move
-of one step is left out as rounding. A slow climb never doubles overnight, so
+count moved by at least two of its steps. The step is the largest number every
+count of that kind in the stream is a multiple of, worked out apart for
+placement counts and for engagement counts, since section 7 buckets engagement
+"similar to" placement, not with the same size: 100 for Comcast, 1 for a
+provider that sends exact counts, 10,000 for one that uses buckets of 10k. A
+move of one step is left out as rounding. In a stream with a count given as a
+range, the least move stays two steps or 200, whichever is smaller, as it has
+been, while the working group settles the form of the lowest bucket. A slow climb never doubles overnight, so
 the last 7 days are also held against the 7 before: the reader speaks up when
 the median day of unwanted mail or negative reactions is half again as high,
 or the median day of inbox mail a third lower, and moved by the same least
@@ -106,13 +117,16 @@ day that is a range as well, from the middle of the days' lows to the middle
 of their highs.
 Where a stream has both an inbox and an unwanted count, the reader adds the
 unwanted share: unwanted as a part of inbox plus unwanted, per segment and day
-in the tables, and per day as a trend. A bucketed count is its bucket's upper
+in the tables, and per day as a trend. A day when a segment carries one of the
+two and not the other has no share for the day, since that segment's other
+count is unknown, not zero; a day with no mail at all has none either, and
+the reader says which. A bucketed count is its bucket's upper
 bound, so the share is a range: every share the counts allow, the low end
 rounded down and the high end up. In steps of 100, inbox 10,000 and unwanted
 500 stand for 9,901 to 10,000 and 401 to 500, so the share is 3.8 to 4.9%. A
 small sender's range is wide, because the buckets hide more of a small count.
 Exact counts give one figure. The bucket size is taken to be the stream's
-step, as above; that is the real size or a multiple of it, so the range is
+placement step, as above; that is the real size or a multiple of it, so the range is
 never too narrow, unless a provider uses larger buckets for larger counts. A
 count of 0 is read as none. A count given as a range is taken at its word,
 whatever the step: inbox `0-100` beside unwanted `0-100` is a share of 0.0 to
@@ -120,8 +134,13 @@ whatever the step: inbox `0-100` beside unwanted `0-100` is a share of 0.0 to
 placement counts, such as a provider's own
 `promotional`, are left out of the share, and engagement counts get none:
 they count actions taken that day on mail from any day. `--json` carries the
-share per day as `unwanted_share`, with `low` and `high` in percent, and the
-step as `step`. Each segment in `--json` has a `low` beside its counts: the
+share per day as `unwanted_share`, with `low` and `high` in percent, the
+placement step as `step` and the engagement step as `engagement_step`. When
+nothing changed, the all-clear names only the counts two reports in a row
+settled (`compared` in `--json`), and the others with the reason they were not
+compared. A placement count and an engagement count with the same name get
+their part in the column title, as `negative (placement)`, and only section
+7's negative reactions are watched for a rise. Each segment in `--json` has a `low` beside its counts: the
 lower bound of each count its report gave as a range, under the same names.
 
 ### A daily check
@@ -134,17 +153,24 @@ read:
 0 9 * * * APRF_IMAP_PASSWORD=... aprf-reader --imap imap.gmail.com --user you@gmail.com --folder APRF --check --seen ~/.aprf-seen
 ```
 
-It reports three things from the last 3 days (`--within DAYS` for more or
+It reports four things from the last 3 days (`--within DAYS` for more or
 fewer): a change worth a look, a week that ran higher or lower than the week
-before, and a run of days with no report. The exit status is 3 when it
-printed anything, 0 when it did not, and 2 when it could not read or write
-something.
+before, a report that came and was skipped, and a run of days with no report.
+A skipped report whose header could be read is dated by its day and is not
+called missing; a file it could not read at all, such as one that is not
+valid JSON, is a line on every run. Mail with no report in it is not news.
+The exit status is 3 when it printed anything, 0 when it did not, 2 when it
+could not read or write something, and 1 when it found no report to read at
+all (after any lines for reports it skipped).
 
 A provider sends the report for a day on the day after, so a day counts as
 missed once it is two days old. A provider also sends nothing for a day with
 no mail, so a missing report is a question, not a fault; `--ignore-gaps`
 leaves those lines out. A run of missing days is one line, dated by its first
-day, however long it gets.
+day, however long it gets: "no report from" that day, and the last report
+before it. Once a later report comes, the run is a hole in the middle, and its
+line says so once more: "no report for" the days, and the reports either
+side.
 
 Without `--seen`, a finding is printed on each run while it is inside the
 window. `--seen FILE` keeps the lines already printed in that file and does
@@ -220,6 +246,9 @@ the draft. On the web page, Copy for a draft review copies them as text.
 | A name or subject with `!` or nothing in place of the selector, as a note in -01 proposed and -02 dropped | 8 |
 | A name or subject that stands in for the whole of a rolled-up domain | 8 is silent |
 | A segment with more than four parts | 4.3 |
+| A segment with an empty part, which makes the SDI invalid | 4.3.1 |
+| The same segment more than once in one report, such as two flat stanzas (their counts are summed) | 5.3 |
+| Segments in the body under an `sdi_used` of N/A or N/F, or a flat body under a named SDI | 5.2.1, 5.3 |
 | A count given as a bucket string such as `0-1000` (read as that range, 0 to 1,000) | 6 |
 | The same day twice from one provider | 8.2 |
 
@@ -295,8 +324,9 @@ two spellings of the same report are treated as the same day.
 
 `web/src/aprf.js` is a JavaScript port of the Python reader. One limit is the
 page's own: a browser holds a file in memory, so one message of more than
-256 MB in a mailbox export, or a file too large for the browser to open at all,
-is skipped there with a reason that points to the command line, which reads a
+256 MB in a mailbox export, a mailbox of more than 256 MB inside a zip, or a
+file too large for the browser to open at all, is skipped there with a reason
+that points to the command line, which reads a
 mailbox of any size one message at a time.
 `tests/test_web_parity.py` runs both on the same files (JSON, gzip, saved
 emails, forwarded emails, mailbox exports, duplicates and hostile text) and

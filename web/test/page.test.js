@@ -122,7 +122,7 @@ test('the unwanted share gets its own tile, a range for bucketed counts', async 
   assert.equal(share.kids[1].textContent, '9.0 to 10.0% on Oct 2');
   assert.equal(share.kids[2].textContent, 'Unwanted, of inbox plus unwanted. All days 3.8 to 10.0%');
   const svg = share.all((el) => el.tagName === 'svg')[0];
-  assert.match(svg.attrs['aria-label'], /Latest 9\.0 to 10\.0% on Oct 2, 2026\. Over all days, 3\.8 to 10\.0%\.$/);
+  assert.match(svg.attrs['aria-label'], /Latest 9\.0 to 10\.0% on Oct 2, 2026\. Over all days, 3\.8 to 10\.0%\. Use the arrow keys to read each day\.$/);
   // One band over the two days: high edge left to right, then low edge back
   const bands = svg.all((el) => el.attrs.class === 'band');
   assert.equal(bands.length, 1);
@@ -179,4 +179,42 @@ test('no share tile without both an inbox and an unwanted count', async () => {
   const p = page();
   await p.paste(JSON.stringify([rep(0, [{ classification: { inbox: 700 } }])]));
   assert.deepEqual(charts(p).map((f) => f.kids[0].textContent), ['inbox']);
+});
+
+test('the unwanted share chart reads day by day by tap, keyboard and screen reader', async () => {
+  const p = page();
+  // Three days with a gap on day 2: shares 3.8 to 4.9%, then 9.0 to 10.0%, then no report
+  await p.paste(JSON.stringify([rep(0, [{ classification: { inbox: 10000, unwanted: 500 } }]), rep(1, [{ classification: { inbox: 10000, unwanted: 1100 } }]),
+    rep(3, [{ classification: { inbox: 10000, unwanted: 500 } }])]));
+  const share = byName(p, 'unwanted share');
+  const svg = share.all((el) => el.tagName === 'svg')[0];
+  assert.equal(svg.attrs.tabindex, '0');
+  const tip = share.all((el) => el.className === 'tip')[0];
+  const live = share.all((el) => el.attrs['aria-live'] === 'polite')[0];
+  // A tap shows and announces the day
+  svg.fire('pointerdown', { clientX: 34 + (1 / 3) * 258 });
+  assert.equal(tip.hidden, false);
+  assert.deepEqual(tip.kids.map((k) => k.textContent), ['9.0 to 10.0%', 'Oct 2, 2026']);
+  assert.equal(live.textContent, 'unwanted share, Oct 2, 2026: 9.0 to 10.0%');
+  // The arrow keys step from day to day, skipping the day with no report
+  svg.fire('keydown', { key: 'ArrowRight' });
+  assert.equal(live.textContent, 'unwanted share, Oct 4, 2026: 3.8 to 4.9%');
+  svg.fire('keydown', { key: 'Home' });
+  assert.equal(live.textContent, 'unwanted share, Oct 1, 2026: 3.8 to 4.9%');
+  // Hovering the gap says so
+  svg.fire('pointermove', { clientX: 34 + (2 / 3) * 258 });
+  assert.deepEqual(tip.kids.map((k) => k.textContent), ['no report', 'Oct 3, 2026']);
+});
+
+test('a stream with no mail says so, not that counts are missing', async () => {
+  const p = page();
+  await p.paste(JSON.stringify([0, 1, 2].map((d) => rep(d, [{ classification: { inbox: 0, unwanted: 0 } }]))));
+  assert.equal(byName(p, 'unwanted share').kids[1].textContent, 'No inbox or unwanted mail on any day that has both counts, so there is no share to show.');
+});
+
+test('the steady line names only the counts that were compared', async () => {
+  const p = page();
+  await p.paste(JSON.stringify([0, 1, 2].map((d) => rep(d, [{ engagement: { negative: 100 } }]))));
+  const lines = p.$('results').all((el) => el.tagName === 'li').map((el) => el.textContent);
+  assert.ok(lines.includes('SteadyNo big day-to-day moves in negative counts.'), lines.join(' | '));
 });

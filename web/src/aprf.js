@@ -13,12 +13,20 @@
   const usesSdi = (v) => !NO_SDI.includes(v.split(' ')[0].replace(/[;,.]+$/, '').toUpperCase());
   // JavaScript numbers are exact only up to here
   const MAX_COUNT = Number.MAX_SAFE_INTEGER;
-  // Counts where a jump up is bad news, or a drop is. No prototype, so a count named
-  // constructor or toString is not found here as if it were one of these.
-  const CHANGES = Object.assign(Object.create(null), { unwanted: 'rise', negative: 'rise', inbox: 'fall' });
-  // A move must be at least two of the stream's steps, and never needs to be more than 200:
-  // Comcast counts in steps of 100. Section 6 leaves bucketing and bucket size to each provider.
+  // Counts where a jump up is bad news, or a drop is, by part and name (summary.py CHANGES):
+  // section 6's inbox and unwanted placement, and section 7's negative reactions. No prototype,
+  // so a count named constructor or toString is not found here as if it were one of these.
+  const CHANGES = Object.assign(Object.create(null), { 'classification unwanted': 'rise', 'engagement negative': 'rise', 'classification inbox': 'fall' });
+  // A move must be more than one of the part's steps, since a move of one bucket is rounding.
+  // Section 6 leaves bucketing and bucket size to each provider. The least move for a part whose
+  // counts are all zero, which has no step, and the most it can be for a part with a count given
+  // as a range, whose form the working group is still deciding (summary.py MIN_MOVE):
   const MIN_MOVE = 200;
+  // What a column's part is called in its title when a placement and an engagement count share a name
+  const PART_TITLES = { classification: 'placement', engagement: 'engagement' };
+  // "inbox or unwanted", "inbox, unwanted, or negative" (summary.py _either), and the same with and
+  const either = (xs) => (xs.length < 3 ? xs.join(' or ') : xs.slice(0, -1).join(', ') + ', or ' + xs[xs.length - 1]);
+  const both = (xs) => (xs.length < 3 ? xs.join(' and ') : xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1]);
   // The last WEEK days against the WEEK before; each needs WEEK_DAYS days that carry the count
   const WEEK = 7;
   const WEEK_DAYS = 4;
@@ -306,6 +314,34 @@
     for (const k of keys('engagement')) {
       if (!ENGAGEMENT_NAMES.includes(k)) out.push(['engagement key ' + JSON.stringify(k) + ' is not positive, neutral or negative (section 5.2.2); read as given', '']);
     }
+    return out.concat(bodyWarnings(h, segments));
+  }
+
+  // The body against the draft and against its own header (report.py _body_warnings): the same
+  // segment twice (section 5.3), an empty part (4.3.1), and sdi_used that disagrees with the
+  // body (5.2.1 and 5.3)
+  const DUPLICATE_SEGMENT = 'the same segment appears more than once in one report (section 5.3); their counts were summed';
+  const EMPTY_PART = 'segment has an empty part, which section 4.3.1 says makes the SDI invalid; read as given';
+  const SEGMENTS_NO_SDI = 'segments in the body, though sdi_used says no SDI was used (sections 5.2.1 and 5.3); read as given';
+  const FLAT_WITH_SDI = 'sdi_used names an SDI, but the body is not split into segments (sections 5.2.1 and 5.3); read as given';
+  // A segment as the tables write it: its parts with " / ", or "all mail" for a flat one
+  const segmentName = (path) => path.map((p) => p || '(blank)').join(' / ') || 'all mail';
+  function bodyWarnings(h, segments) {
+    const out = [];
+    const seen = new Set();
+    for (const g of segments) {
+      const k = JSON.stringify(g.path);
+      if (seen.has(k)) { out.push([DUPLICATE_SEGMENT, segmentName(g.path)]); break; }
+      seen.add(k);
+    }
+    segments.forEach((g, i) => { if (g.path.includes('')) out.push([EMPTY_PART, 'body[' + i + ']']); });
+    if ('sdi_used' in h && segments.length) {
+      // Only a well-formed value names an SDI; any other has its own warning
+      const named = typeof h.sdi_used === 'string' && SDI_FORMAT.test(h.sdi_used);
+      const split = segments.some((g) => g.path.length);
+      if (split && !named) out.push([SEGMENTS_NO_SDI, '']);
+      else if (named && !split) out.push([FLAT_WITH_SDI, '']);
+    }
     return out;
   }
 
@@ -517,7 +553,7 @@
   }
 
   // Without a format, a gzip file; with 'deflate-raw', one zip member
-  async function gunzip(bytes, format) {
+  async function gunzip(bytes, format, room) {
     if (!format) return gunzipMembers(bytes);
     const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format)).getReader();
     const chunks = [];
@@ -527,7 +563,7 @@
         const { done, value } = await reader.read();
         if (done) break;
         size += value.length;
-        if (size > MAX_BYTES) throw new ReportError(TOO_BIG_UNPACKED);
+        if (size > (room || MAX_BYTES)) throw new ReportError(TOO_BIG_UNPACKED);
         chunks.push(value);
       }
     } catch (e) {
@@ -719,7 +755,8 @@
     return out;
   }
 
-  async function unzipEntry(b, e) {
+  // room is how many bytes it may unpack: MAX_BYTES for a report file, more for a mailbox
+  async function unzipEntry(b, e, room) {
     const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
     if (e.offset + 30 > b.length || v.getUint32(e.offset, true) !== 0x04034b50) throw new ReportError('bad entry');
     const start = e.offset + 30 + v.getUint16(e.offset + 26, true) + v.getUint16(e.offset + 28, true);
@@ -727,33 +764,40 @@
     if (comp.length !== e.csize) throw new ReportError('bad entry');
     let data;
     if (e.method === 0) data = comp;
-    else if (e.method === 8) data = await gunzip(comp, 'deflate-raw');
+    else if (e.method === 8) data = await gunzip(comp, 'deflate-raw', room);
     else throw new ReportError('bad entry');
     if (data.length !== e.usize || crc32(data) !== e.crc) throw new ReportError('bad entry');
     return data;
   }
 
-  // Each report file in a zip, in name order, as { skip: [label, reason] } or the result of
-  // use(label, bytes); members unpack in parallel, and a bad one is skipped, not fatal
+  // Each report file in a zip, in name order, as { skip: [label, reason] }, the result of
+  // use(label, bytes), or { mbox: [label, bytes] } for a mailbox export in it, such as Google
+  // Takeout's Mail/<label>.mbox or Apple Mail's Name.mbox/mbox (load.py _zip). Members unpack in
+  // parallel, and a bad one is skipped, not fatal.
+  const NESTED_ZIP = 'a zip inside a zip is not read; unzip it first';
+  const EMPTY_ZIP = 'no report files in the zip';
+  const ZIPPED_MBOX_TOO_LARGE = 'larger than 256 MB unpacked, more than the page reads from a zip; unzip it, or the command line reads it';
   async function zipFiles(name, bytes, use) {
     // __MACOSX holds Finder metadata copies named like the real files
-    const members = zipEntries(bytes).filter((e) => !e.name.endsWith('/') && !e.name.startsWith('__MACOSX/') && SUFFIXES.some((x) => e.name.toLowerCase().endsWith(x)))
+    const members = zipEntries(bytes).filter((e) => !e.name.endsWith('/') && !e.name.startsWith('__MACOSX/') && wanted(e.name))
       .sort((a, b) => cmp(a.name, b.name));
     if (members.length > MAX_ZIP_ENTRIES) throw new ReportError('more than ' + fmt(MAX_ZIP_ENTRIES) + ' report files in one zip');
+    if (!members.length) throw new ReportError(EMPTY_ZIP);
     return Promise.all(members.map(async (e) => {
       const label = name + '/' + e.name;
-      const lower = e.name.toLowerCase();
-      if (lower.endsWith('.zip') || lower.endsWith('.mbox')) return { skip: [label, 'a zip or mailbox inside a zip is not read; unzip it first'] };
+      const box = isMbox(e.name);
+      if (e.name.toLowerCase().endsWith('.zip')) return { skip: [label, NESTED_ZIP] };
       if (e.flags & 1) return { skip: [label, 'encrypted in the zip'] };
-      if (e.usize > MAX_BYTES) return { skip: [label, 'larger than 10 MB'] };
       // Stored and deflate only: a browser has no bzip2 or LZMA, and load.py skips them to match
       if (e.method !== 0 && e.method !== 8) return { skip: [label, 'packed in the zip with a method this reader does not unpack, such as bzip2 or LZMA; zip it again the standard way'] };
+      if (box && e.usize > MAX_MESSAGE) return { skip: [label, ZIPPED_MBOX_TOO_LARGE] };
+      if (!box && e.usize > MAX_BYTES) return { skip: [label, 'larger than 10 MB'] };
       let data;
-      try { data = await unzipEntry(bytes, e); } catch (err) {
+      try { data = await unzipEntry(bytes, e, box ? MAX_MESSAGE : MAX_BYTES); } catch (err) {
         if (!(err instanceof ReportError)) throw err;
         return { skip: [label, 'could not be unpacked from the zip'] };
       }
-      return use(label, data);
+      return box ? { mbox: [label, data] } : use(label, data);
     }));
   }
 
@@ -868,6 +912,12 @@
   // which load.py name_order matches. Pass the files to load() through this.
   const sortFiles = (files) => files.slice().sort((a, b) => cmp(a.name, b.name));
 
+  // Every Outlook .msg file is an OLE compound file, which starts with these eight bytes; it is not
+  // JSON, so the draft has nothing to do with why it is refused (load.py OUTLOOK_MSG)
+  const OLE = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+  const OUTLOOK_MSG = 'an Outlook .msg file or another Microsoft compound file, which this reader does not open; ' +
+    'save the message as .eml, or save the report attachment';
+
   // files: [{ name, bytes }] in the order to read them. Returns { reports, skipped }.
   async function load(files) {
     // warnings: [warning, detail, where]; copies: files whose report bytes were already read
@@ -918,6 +968,7 @@
     // [label, report JSON bytes, how it arrived] for each report in one file's bytes
     async function payloadsOf(name, bytes) {
       if (bytes.length > MAX_BYTES) throw new ReportError('larger than 10 MB');
+      if (OLE.every((c, i) => bytes[i] === c)) throw new ReportError(OUTLOOK_MSG);
       if (name.toLowerCase().endsWith('.eml')) {
         const found = await attachments(latin1(bytes), name);
         if (!found.length) throw new ReportError('no report attachment, which section 8 calls for');
@@ -951,44 +1002,49 @@
       }
     }));
 
-    for (let fi = 0; fi < files.length; fi++) {
-      const { name, bytes } = files[fi];
-      const r = ready[fi];
-      if (r) { if (r.zip) r.zip.forEach(apply); else apply(r); continue; }
-      try {
-        if (isMbox(name)) {
-          // An mbox can be large, so only its attachments are size-checked
-          let without = 0;
-          const msgs = mboxMessages(bytes);
-          if (!msgs.length) {
-            // No line starts "From ": often one saved email named .mbox, which is read as that email
-            const found = bytes.length > MAX_BYTES ? [] : await attachments(latin1(bytes), name);
-            if (!found.length) out.skipped.push([name, NO_MESSAGES]);
-            for (const [w, d, m] of found) add(w, d, m, await sha256(d));
-            continue;
-          }
-          for (let i = 0; i < msgs.length; i++) {
-            const label = name + ' message ' + (i + 1);
-            if (msgs[i].length > MAX_MESSAGE) {
-              out.skipped.push([label, MESSAGE_TOO_LARGE]);
-              continue;
-            }
-            let found;
-            try { found = await attachments(latin1(msgs[i]), label); } catch (e) {
-              if (!(e instanceof ReportError)) throw e;
-              out.skipped.push([label, e.message]);
-              continue;
-            }
-            if (!found.length) without++;
-            for (const [w, d, m] of found) add(w, d, m, await sha256(d));
-          }
-          if (without) out.skipped.push([name, without + ' message' + (without === 1 ? '' : 's') + ' with no report attached']);
+    // A mailbox export, read one message at a time, with one skip line for all mail with no
+    // report attached; only its attachments are size-checked, since an mbox can be large
+    async function readMbox(name, bytes) {
+      let without = 0;
+      const msgs = mboxMessages(bytes);
+      if (!msgs.length) {
+        // No line starts "From ": often one saved email named .mbox, which is read as that email
+        const found = bytes.length > MAX_BYTES ? [] : await attachments(latin1(bytes), name);
+        if (!found.length) out.skipped.push([name, NO_MESSAGES]);
+        for (const [w, d, m] of found) add(w, d, m, await sha256(d));
+        return;
+      }
+      for (let i = 0; i < msgs.length; i++) {
+        const label = name + ' message ' + (i + 1);
+        if (msgs[i].length > MAX_MESSAGE) {
+          out.skipped.push([label, MESSAGE_TOO_LARGE]);
           continue;
         }
-      } catch (e) {
+        let found;
+        try { found = await attachments(latin1(msgs[i]), label); } catch (e) {
+          if (!(e instanceof ReportError)) throw e;
+          out.skipped.push([label, e.message]);
+          continue;
+        }
+        if (!found.length) without++;
+        for (const [w, d, m] of found) add(w, d, m, await sha256(d));
+      }
+      if (without) out.skipped.push([name, without + ' message' + (without === 1 ? '' : 's') + ' with no report attached']);
+    }
+    const readSafely = async (name, bytes) => {
+      try { await readMbox(name, bytes); } catch (e) {
         if (!(e instanceof ReportError)) throw e;
         out.skipped.push([name, e.message]);
       }
+    };
+
+    for (let fi = 0; fi < files.length; fi++) {
+      const { name, bytes } = files[fi];
+      const r = ready[fi];
+      if (r && r.zip) {
+        for (const member of r.zip) { if (member.mbox) await readSafely(...member.mbox); else apply(member); }
+      } else if (r) apply(r);
+      else await readSafely(name, bytes);
     }
     return out;
   }
@@ -1028,6 +1084,9 @@
     s.missing = between(s.first, s.last) + 1 - days.length;
     s.columns = names(byDay, 'classification', PLACEMENT_NAMES).map((k) => ['classification', k])
       .concat(names(byDay, 'engagement', ENGAGEMENT_NAMES).map((k) => ['engagement', k]));
+    // A title per column: its name, and its part when a placement and an engagement count share
+    // the name, as "negative (placement)" (summary.py Stream.titles)
+    s.titles = s.columns.map(([a, k]) => (s.columns.filter((c) => c[1] === k).length > 1 ? k + ' (' + PART_TITLES[a] + ')' : k));
 
     // One row per segment per report day; one row per run of days with no report. Beside each
     // value, low is the lower bound of a count the report gives as a range, else null.
@@ -1040,7 +1099,7 @@
       // A report with no segments is a day the provider reported, with nothing to count
       if (!segments.length) s.rows.push({ day: d, until: d, segment: NO_COUNTS_ROW, values: s.columns.map(() => null), low: s.columns.map(() => null) });
       for (const seg of segments) {
-        s.rows.push({ day: d, until: d, segment: seg.path.map((p) => p || '(blank)').join(' / ') || 'all mail',
+        s.rows.push({ day: d, until: d, segment: segmentName(seg.path),
           values: s.columns.map(([a, k]) => own(seg[a], k)), low: s.columns.map(([a, k]) => own(seg.low[a], k)) });
       }
       prev = d;
@@ -1078,12 +1137,20 @@
     // The whole series, missing days as null, for a view that tells "no count" from "no report"
     s.series = series;
 
-    // The step every count is a multiple of: 100 for Comcast's buckets, 1 for exact counts, 0
-    // when every count is zero. A move of one step is rounding, so a change is two, up to 200.
-    let step = 0;
-    for (const r of byDay.values()) for (const g of r.segments) for (const a of ['classification', 'engagement']) for (const v of Object.values(g[a])) step = gcd(step, v);
-    const minMove = step ? Math.min(MIN_MOVE, 2 * step) : MIN_MOVE;
+    // The step every count of one part is a multiple of: 100 for Comcast's buckets, 1 for exact
+    // counts, 0 when every count is zero. Placement and engagement each have their own, since
+    // section 7 buckets engagement "similar to" placement, not with the same size (summary.py
+    // Stream.step). A move of one step is rounding, so a change is two of its part's steps.
+    const stepOf = (a) => { let t = 0; for (const r of byDay.values()) for (const g of r.segments) for (const v of Object.values(g[a])) t = gcd(t, v); return t; };
+    const step = stepOf('classification');
     s.step = step;
+    s.engagementStep = stepOf('engagement');
+    const minMove = (a) => {
+      const t = a === 'classification' ? step : s.engagementStep;
+      if (!t) return MIN_MOVE;
+      const ranged = [...byDay.values()].some((r) => r.segments.some((g) => Object.keys(g.low[a]).length));
+      return ranged ? Math.min(MIN_MOVE, 2 * t) : 2 * t;
+    };
 
     // [least, most] a count can stand for (summary.py Stream.bounds). A count given as a range
     // states its least: low. Any other bucketed count is its bucket's upper bound (section 6),
@@ -1120,15 +1187,23 @@
       const [i, u] = s.shareCols.map((c) => (row.values[c] === null ? null : s.bounds(row.values[c], row.low[c])));
       return i === null || u === null ? null : s.share([u], [i]);
     };
-    // [day offset, the day's share] for each report day; null for a day without a whole inbox
-    // count or a whole unwanted count
-    s.shareSeries = [];
+    // [day offset, [inbox, unwanted] as each segment's bounds] for each report day; null for a
+    // day without a whole inbox count or a whole unwanted count, and for a day when a segment
+    // carries one of the two and not the other: its other count is unknown, not zero
+    // (summary.py Stream._share_counts). shareSeries is each day's share from them.
+    let shareCounts = [];
     if (s.shareCols) {
       const [inbox, unwanted] = s.shareCols.map(dayValues);
       const each = (counts) => counts.map(([v, low]) => s.bounds(v, low));
-      s.shareSeries = inbox.map(([x, i], n) => [x, i === null || unwanted[n][1] === null ? null : s.share(each(unwanted[n][1]), each(i))]);
+      shareCounts = inbox.map(([x, i], n) => {
+        const lopsided = byDay.get(days[n]).segments.some((g) => Object.hasOwn(g.classification, 'inbox') !== Object.hasOwn(g.classification, 'unwanted'));
+        return [x, i === null || unwanted[n][1] === null || lopsided ? null : [each(i), each(unwanted[n][1])]];
+      });
     }
+    s.shareSeries = shareCounts.map(([x, c]) => [x, c === null ? null : s.share(c[1], c[0])]);
     s.shareTrend = s.shareSeries.filter((p) => p[1] !== null);
+    // No share only because every day that carries both counts has none of either: no mail
+    s.shareNoMail = !s.shareTrend.length && shareCounts.some(([, c]) => c !== null);
 
     // Whether a count moved the way its rule watches for, up for 'rise' and down for 'fall',
     // from old to now, each a [low, high] (summary.py Stream._moved): the greater at least
@@ -1136,38 +1211,53 @@
     // given as a range can stand for anything in it, so this is true only when the two are that
     // far apart at their nearest ends, false when they are not even at their farthest, and null
     // when a range leaves it open. Two plain counts never leave it open.
-    const moved = (rule, old, now, [times, over]) => {
+    const moved = (rule, old, now, [times, over], least) => {
       const [lesser, greater] = rule === 'rise' ? [old, now] : [now, old];
-      const apart = (least, most) => over * most >= times * least && most - least >= minMove;
+      const apart = (low, most) => over * most >= times * low && most - low >= least;
       if (apart(lesser[1], greater[0])) return true;
       return apart(lesser[0], greater[1]) ? null : false;
     };
 
+    // [column, rule, the part's least move] for each column a change rule watches
+    const watched = s.columns.map(([a, k], col) => [col, CHANGES[a + ' ' + k], minMove(a)]).filter(([, rule]) => rule);
+    // For each watched column: true when two reports in a row settle whether it moved, false
+    // when two in a row carry it but a range leaves every pair open, null when no two reports
+    // in a row carry it (summary.py Stream._settled)
+    const settled = watched.map(([col, rule, least]) => {
+      const pts = series(col);
+      let v = null;
+      for (let i = 1; i < pts.length; i++) {
+        const old = pts[i - 1][1]; const now = pts[i][1];
+        if (old === null || now === null) continue;
+        if (moved(rule, old, now, DAY_MOVE, least) !== null) return [col, true];
+        v = false;
+      }
+      return [col, v];
+    });
     // Why no day could be held against the one before, or null when one was. Two days are
     // compared only when their counts settle whether there was a move (summary.py
     // Stream.not_compared).
-    const settled = [];
-    s.columns.forEach(([, k], col) => {
-      if (!CHANGES[k]) return;
-      const pts = series(col);
-      for (let i = 1; i < pts.length; i++) {
-        const old = pts[i - 1][1]; const now = pts[i][1];
-        if (old !== null && now !== null) settled.push(moved(CHANGES[k], old, now, DAY_MOVE) !== null);
-      }
-    });
-    s.notCompared = days.length < 2 ? ONE_REPORT : !settled.length ? NOTHING_COMPARED : settled.includes(true) ? null : RANGE_TOO_WIDE;
+    const states = settled.map(([, v]) => v);
+    s.notCompared = days.length < 2 ? ONE_REPORT : states.includes(true) ? null : states.includes(false) ? RANGE_TOO_WIDE : NOTHING_COMPARED;
+    // The watched counts that were compared, and the all-clear line that names only those,
+    // with the others and why they were not (summary.py Stream.compared, Stream.all_clear)
+    const titled = (want) => settled.filter(([, v]) => v === want).map(([col]) => s.titles[col]);
+    s.compared = titled(true);
+    const wide = titled(false); const unpaired = titled(null);
+    s.allClear = 'No big day-to-day moves in ' + either(s.compared) + ' counts.' +
+      (wide.length ? ' Not compared: ' + both(wide) + ', where a range is too wide to show a move or to rule one out.' : '') +
+      (unpaired.length ? ' Not compared: ' + both(unpaired) + ', which no two reports in a row carry.' : '');
 
     // Day-to-day moves big enough to look at, between one report day and the next
     const changes = [];
-    s.columns.forEach(([, k], col) => {
-      const rule = CHANGES[k];
-      if (!rule) return;
+    watched.forEach(([col, rule, least]) => {
+      const k = s.titles[col];
       const pts = series(col);
       for (let i = 1; i < pts.length; i++) {
         const [x0, old] = pts[i - 1];
         const [x1, now] = pts[i];
         // Nothing is computed across a day that does not carry the count
-        if (old === null || now === null || !moved(rule, old, now, DAY_MOVE)) continue;
+        if (old === null || now === null || !moved(rule, old, now, DAY_MOVE, least)) continue;
         const verb = rule === 'rise' ? 'rose' : 'fell';
         // from and to are text, for a view that writes its own sentence: a day as spanText gives it
         const from = spanText(old); const to = spanText(now);
@@ -1182,9 +1272,8 @@
     // it is the lower middle one.
     s.weekList = [];
     const end = between(s.first, s.last);
-    s.columns.forEach(([, k], col) => {
-      const rule = CHANGES[k];
-      if (!rule) return;
+    watched.forEach(([col, rule, least]) => {
+      const k = s.titles[col];
       const pts = series(col).filter((p) => p[1] !== null);
       const window = (from, to) => pts.filter(([x]) => from < x && x <= to).map((p) => p[1]);
       const late = window(end - WEEK, end);
@@ -1192,7 +1281,7 @@
       if (Math.min(late.length, early.length) < WEEK_DAYS) return;
       const now = median(late);
       const old = median(early);
-      if (!moved(rule, old, now, WEEK_MOVE)) return;
+      if (!moved(rule, old, now, WEEK_MOVE, least)) return;
       const way = rule === 'rise' ? 'higher' : 'lower';
       const from = spanText(old); const to = spanText(now);
       s.weekList.push({ text: k + ' ran ' + way + ' over the ' + WEEK + ' days to ' + s.last + ' than the ' + WEEK + ' days before: the median day was ' + to + ', against ' + from + '.', name: k, way, from, to, day: s.last });
@@ -1265,14 +1354,14 @@
       streams: streams(loaded.reports).map((s) => ({
         source: s.source, domain: s.domain, domain_key: s.domainKey, selector: s.selector,
         first: s.first, last: s.last, missing_days: s.missing,
-        columns: s.columns.map(([, k]) => k),
+        columns: s.titles,
         days: s.days.map((d) => {
           const r = s.byDay.get(d);
           return { day: d, version: r.version, segments: r.segments.map((g) => ({ segment: g.path, classification: g.classification, engagement: g.engagement, low: g.low })) };
         }),
-        step: s.step,
+        step: s.step, engagement_step: s.engagementStep,
         unwanted_share: s.shareTrend.map(([x, [lo, hi]]) => ({ day: addDays(s.first, x), low: lo / 10, high: hi / 10 })),
-        changes: s.changes, week_on_week: s.weeks, not_compared: s.notCompared, notes: s.notes,
+        changes: s.changes, week_on_week: s.weeks, not_compared: s.notCompared, compared: s.compared, notes: s.notes,
       })),
       skipped: loaded.skipped.map(([where, reason]) => ({ where, reason })),
       warnings: grouped(loaded.warnings).map(([warning, times, first, detail]) => ({ warning, times, first, detail })),
@@ -1298,7 +1387,7 @@
   // Column names, cells and trend lines with the unwanted share after the placement counts
   // when the stream has one (render.py _headers, _cells, _trends)
   const withShare = (s, list, extra) => (s.shareCols ? [...list.slice(0, s.shareAt), extra, ...list.slice(s.shareAt)] : list);
-  const headers = (s) => withShare(s, s.columns.map(([, k]) => k), SHARE);
+  const headers = (s) => withShare(s, s.titles, SHARE);
   const cells = (s, row) => withShare(s, row.values.map((v, c) => n(v, row.low[c])), shareText(s.rowShare(row)));
   // The share's line runs through the middle of its range
   const trends = (s) => withShare(s, s.columns.map((_, i) => s.trend(i)), s.shareTrend.map(([x, [lo, hi]]) => [x, lo + hi]));
@@ -1402,16 +1491,26 @@ tr.gap td{background:var(--gap);color:var(--muted)}tr.trend td{border-bottom:2px
   // written for a person reading the page; these codes are written to be counted.
   // A code never carries the filename or the exception text, so a note can say
   // what kind of file was refused without saying anything about whose it was.
+  // too_deep and unsupported_format are newer than the rest: dns-audit.com keeps a closed set of
+  // codes and ignores one it does not know, so it needs them added to count them.
   const SKIP_CODES = [
     [/inside a zip is not read/, 'nested_archive'],
     [/^encrypted in the zip$/, 'encrypted'],
     [/^larger than /, 'too_large'],
+    // An attachment over the cap: the reason starts with its label
+    [/ is larger than 10 MB$/, 'too_large'],
     [/^too large for the browser/, 'too_large'],
     [/could not be unpacked/, 'unpack_failed'],
     [/does not unpack/, 'unpack_failed'],
+    // A broken archive is a file that could not be unpacked, not a report that could not be read
+    [/^not a readable (gzip|zip) file$/, 'unpack_failed'],
     [/with no report attached$/, 'no_report_attached'],
     [/^no messages found/, 'no_report_attached'],
+    [/^no report attachment, which section 8 calls for$/, 'no_report_attached'],
+    [/^no report files in the zip$/, 'no_report_attached'],
     [/report files in one zip$/, 'zip_too_many'],
+    [/^parts nested more than \d+ deep/, 'too_deep'],
+    [/^an Outlook \.msg file/, 'unsupported_format'],
   ];
   // Anything unmatched is 'parse_failed': a parse failure, which is the one skip
   // reason that may mean the reader has a bug rather than the file being wrong.

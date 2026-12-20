@@ -43,7 +43,8 @@ def check(paths: list[Path]) -> None:
 
 @pytest.mark.parametrize("value", ["X-Signer-Info,-", "Hdr,^", "Hdr,!", "Hdr,~", "Hdr,+", "Hdr,:", "Hdr,<", "Hdr,>", "a;b,-"])
 def test_valid_sdi_is_kept_whole(tmp_path, value):
-    p = put(tmp_path / "r.json", rep(0, sdi_used=value))
+    # Split into segments, as a named SDI says the body is (sections 5.2.1 and 5.3)
+    p = put(tmp_path / "r.json", rep(0, [{"segment": ["A"], "classification": {"inbox": 1000}}], sdi_used=value))
     loaded = load([p])
     assert not loaded.warnings
     assert streams(loaded.reports)[0].notes == [f"SDI used: {value}"]
@@ -215,7 +216,7 @@ BUCKET_READ = "count is a bucket string (section 6); read as that range"
 def test_bucket_string_is_read_as_the_range_it_names(tmp_path):
     body = [{"segment": ["a"], "classification": {"inbox": "0-1000", "unwanted": "0-1000"}, "engagement": {"positive": 3}},
             {"segment": ["b"], "classification": {"inbox": 5000, "unwanted": "0-100"}, "engagement": {"negative": "0-10"}}]
-    p = put(tmp_path / "r.json", rep(0, body))
+    p = put(tmp_path / "r.json", rep(0, body, sdi_used="Signer-Info,^"))
     loaded = load([p])
     assert loaded.skipped == []
     seg = loaded.reports[0].segments

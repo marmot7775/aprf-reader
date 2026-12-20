@@ -161,14 +161,15 @@ def test_a_range_narrower_than_the_least_move_is_steady(tmp_path):
     # Under a smallest bucket of 100 every day, in steps of 100. A change is a move of 200, and
     # nothing inside 0 to 100 moves that far, so this is the all-clear a move of one bucket gets
     loaded, s = stream(tmp_path, [rep(d, [{"classification": {"inbox": "0-100", "unwanted": "0-100"}}]) for d in range(3)])
-    assert s.min_move == 200 and s.changes == [] and s.not_compared is None
+    assert s.min_move("classification") == 200 and s.changes == [] and s.not_compared is None
     assert ALL_CLEAR in to_terminal(loaded, color=False)
 
 
 def test_two_days_settle_a_move_only_when_every_count_they_allow_agrees(tmp_path):
     # Every pair of days from a few bounds, against every pair of real counts inside them. All
-    # are in hundreds, so the least move is 200. The cases above hold the page's reader to the
-    # same answers; 882 pairs are too many to run it on.
+    # are in hundreds, so the least move is 200, or two steps where two plain counts alone give
+    # a larger step (0 and 400 are in steps of 400). The cases above hold the page's reader to
+    # the same answers; 882 pairs are too many to run it on.
     marks = range(0, 600, 100)
     spans = [(low, high) for high in marks for low in marks if low <= high]
     sent = lambda span: span[0] if span[0] == span[1] else f"{span[0]}-{span[1]}"
@@ -179,8 +180,10 @@ def test_two_days_settle_a_move_only_when_every_count_they_allow_agrees(tmp_path
             for new in spans:
                 p.write_text(json.dumps([rep(d, [{"classification": {name: sent(v)}}]) for d, v in enumerate((old, new))]))
                 (s,) = streams(load([p]).reports)
-                # Unwanted at least doubles, or inbox at least halves, and moves by 200
-                calls = {(b >= 2 * a and b - a >= 200) if name == "unwanted" else (2 * b <= a and a - b >= 200)
+                # Unwanted at least doubles, or inbox at least halves, and moves by the least move
+                least = s.min_move("classification")
+                assert least == (200 if old[0] < old[1] or new[0] < new[1] or s.step <= 100 else 2 * s.step)
+                calls = {(b >= 2 * a and b - a >= least) if name == "unwanted" else (2 * b <= a and a - b >= least)
                          for a in real(old) for b in real(new)}
                 assert bool(s.changes) == (calls == {True}), (name, old, new)
                 assert (s.not_compared is None) == (len(calls) == 1), (name, old, new)

@@ -10,7 +10,7 @@ const warnings = (doc) => doc.warnings.map((w) => w.warning);
 // Section 4.3: the separator MUST be a printable ASCII character, and MUST NOT be ; = or ,
 test('a well-formed sdi_used is kept whole, hyphen separator and all', async () => {
   for (const value of ['X-Signer-Info,-', 'Hdr,^', 'Hdr,!', 'Hdr,~', 'Hdr,+', 'Hdr,:', 'Hdr,<', 'Hdr,>', 'a;b,-']) {
-    const doc = await read(file('r.json', rep(0, undefined, { sdi_used: value })));
+    const doc = await read(file('r.json', rep(0, [{ segment: ['A'], classification: { inbox: 1000 } }], { sdi_used: value })));
     assert.deepEqual(doc.warnings, [], value);
     assert.deepEqual(doc.streams[0].notes, ['SDI used: ' + value]);
   }

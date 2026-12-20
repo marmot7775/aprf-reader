@@ -182,7 +182,9 @@ def test_zips_read_the_same(tmp_path):
     assert sorted(r.day.day for r in loaded.reports) == [1, 2, 3, 4]
     reasons = {w.rsplit("/", 1)[-1]: r for w, r in loaded.skipped}
     assert reasons["crc.json"] == "could not be unpacked from the zip"
-    assert reasons["inner.zip"] == reasons["box.mbox"] == "a zip or mailbox inside a zip is not read; unzip it first"
+    assert reasons["inner.zip"] == "a zip inside a zip is not read; unzip it first"
+    # A mailbox in a zip is read, one message at a time
+    assert reasons["box.mbox"] == "1 message with no report attached"
     assert reasons["huge.json"] == "larger than 10 MB" and reasons["fake.zip"] == "not a readable zip file"
     assert "broken.json" in reasons and not any("MACOSX" in w for w, _ in loaded.skipped)
 
