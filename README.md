@@ -17,8 +17,9 @@ Two ways to use it, with the same results:
 
 ## What APRF is
 
-APRF is a proposed standard for a daily report from a mailbox provider about the
-mail you signed with DKIM. It is an IETF working group draft,
+APRF is a format for a daily report from a mailbox provider about the mail you
+signed with DKIM. It is an Internet-Draft, a work in progress on the standards
+track:
 [draft-ietf-mailmaint-aprf](https://datatracker.ietf.org/doc/draft-ietf-mailmaint-aprf/),
 adopted by the Mail Maintenance (MAILMAINT) working group in October 2026. Reports
 arrive by email as small JSON files, one per day per signing domain and selector.
@@ -88,10 +89,14 @@ Each stream (provider, signing domain, selector) gets a table with one row per
 day and segment, a trend line per count, and a row for each day with no report.
 A change worth a look is a day when unwanted mail or negative reactions at
 least doubled, or inbox mail fell by half, against the report before, and the
-count moved by at least two of the stream's steps, or by 200, whichever is
-smaller. The step is the largest number every count in the stream is a
-multiple of: 100 for Comcast, 1 for a provider that sends exact counts. A move
-of one step is left out as rounding. A slow climb never doubles overnight, so
+count moved by at least two of its steps. The step is the largest number every
+count of that kind in the stream is a multiple of, worked out apart for
+placement counts and for engagement counts, since section 7 buckets engagement
+"similar to" placement, not with the same size: 100 for Comcast, 1 for a
+provider that sends exact counts, 10,000 for one that uses buckets of 10k. A
+move of one step is left out as rounding. In a stream with a count given as a
+range, the least move stays two steps or 200, whichever is smaller, as it has
+been, while the working group settles the form of the lowest bucket. A slow climb never doubles overnight, so
 the last 7 days are also held against the 7 before: the reader speaks up when
 the median day of unwanted mail or negative reactions is half again as high,
 or the median day of inbox mail a third lower, and moved by the same least
@@ -112,13 +117,16 @@ day that is a range as well, from the middle of the days' lows to the middle
 of their highs.
 Where a stream has both an inbox and an unwanted count, the reader adds the
 unwanted share: unwanted as a part of inbox plus unwanted, per segment and day
-in the tables, and per day as a trend. A bucketed count is its bucket's upper
+in the tables, and per day as a trend. A day when a segment carries one of the
+two and not the other has no share for the day, since that segment's other
+count is unknown, not zero; a day with no mail at all has none either, and
+the reader says which. A bucketed count is its bucket's upper
 bound, so the share is a range: every share the counts allow, the low end
 rounded down and the high end up. In steps of 100, inbox 10,000 and unwanted
 500 stand for 9,901 to 10,000 and 401 to 500, so the share is 3.8 to 4.9%. A
 small sender's range is wide, because the buckets hide more of a small count.
 Exact counts give one figure. The bucket size is taken to be the stream's
-step, as above; that is the real size or a multiple of it, so the range is
+placement step, as above; that is the real size or a multiple of it, so the range is
 never too narrow, unless a provider uses larger buckets for larger counts. A
 count of 0 is read as none. A count given as a range is taken at its word,
 whatever the step: inbox `0-100` beside unwanted `0-100` is a share of 0.0 to
@@ -126,8 +134,13 @@ whatever the step: inbox `0-100` beside unwanted `0-100` is a share of 0.0 to
 placement counts, such as a provider's own
 `promotional`, are left out of the share, and engagement counts get none:
 they count actions taken that day on mail from any day. `--json` carries the
-share per day as `unwanted_share`, with `low` and `high` in percent, and the
-step as `step`. Each segment in `--json` has a `low` beside its counts: the
+share per day as `unwanted_share`, with `low` and `high` in percent, the
+placement step as `step` and the engagement step as `engagement_step`. When
+nothing changed, the all-clear names only the counts two reports in a row
+settled (`compared` in `--json`), and the others with the reason they were not
+compared. A placement count and an engagement count with the same name get
+their part in the column title, as `negative (placement)`, and only section
+7's negative reactions are watched for a rise. Each segment in `--json` has a `low` beside its counts: the
 lower bound of each count its report gave as a range, under the same names.
 
 ### A daily check
